@@ -1,0 +1,4 @@
+Model,AUC,Accuracy
+Random Forest,1.0,0.9998
+XGBoost,1.0,0.9996
+Isolation Forest,0.1101,0.4123

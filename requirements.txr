@@ -1,0 +1,24 @@
+# Core numerical/data stack
+numpy>=1.24
+pandas>=2.0
+scipy>=1.11
+
+# Visualization
+matplotlib>=3.7
+seaborn>=0.12
+plotly>=5.15
+
+# Machine learning
+scikit-learn>=1.3
+xgboost>=2.0
+imbalanced-learn>=0.11
+
+# App runtime
+streamlit>=1.33
+
+# Notebook support
+jupyter>=1.0
+ipykernel>=6.29
+
+# Optional deep learning experiments
+tensorflow>=2.13

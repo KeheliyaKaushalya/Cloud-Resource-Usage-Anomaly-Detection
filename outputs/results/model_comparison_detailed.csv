@@ -1,0 +1,4 @@
+Model,Accuracy,Precision,Recall,F1 Score,AUC-ROC
+Random Forest,0.9998,0.999,0.999,0.999,1.0
+XGBoost,0.9996,0.999,0.999,0.999,1.0
+Isolation Forest,0.4123,0.999,0.999,0.999,0.1101
