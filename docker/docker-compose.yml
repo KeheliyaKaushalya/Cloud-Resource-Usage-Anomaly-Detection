@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: anomaly_db
+      POSTGRES_USER: ml_user
+      POSTGRES_PASSWORD: secure_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://ml_user:secure_password@postgres:5432/anomaly_db
+    command: uvicorn backend.api:app --host 0.0.0.0 --port 8000
+    volumes:
+      - ../outputs:/app/outputs
+
+  streamlit:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    command: streamlit run app.py --server.address=0.0.0.0 --server.port=8501
+    ports:
+      - "8501:8501"
+    depends_on:
+      - backend
+    environment:
+      API_URL: http://backend:8000
+    volumes:
+      - ../outputs:/app/outputs
+
+  airflow:
+    image: apache/airflow:2.8.1
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+    environment:
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql://ml_user:secure_password@postgres:5432/anomaly_db
+    volumes:
+      - ./pipelines:/opt/airflow/dags
+
+  prometheus:
+    image: prom/prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+
+  grafana:
+    image: grafana/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres_data:
