@@ -48,6 +48,5 @@ Thumbs.db
 
 # Keep data/, outputs/ and notebooks/outputs/ tracked for now:
 # the application depends on the existing dataset and model artifacts.
-
 # Additional virtual environments
 .venv-*/
