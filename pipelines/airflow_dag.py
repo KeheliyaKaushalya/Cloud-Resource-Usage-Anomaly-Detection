@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from importlib import import_module
+import os
+from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
 import pandas as pd
@@ -76,10 +79,16 @@ def extract_cloud_metrics(**context):
     )
 
     df = pd.DataFrame(response["Datapoints"])
-    df.to_csv("/tmp/raw_metrics.csv", index=False)
+    work_root = os.getenv("METRICS_WORK_DIR")
+    if work_root:
+        Path(work_root).mkdir(parents=True, exist_ok=True)
+        work_root = str(Path(work_root).resolve())
+    work_dir = Path(mkdtemp(prefix="cloud-metrics-", dir=work_root))
+    output_path = work_dir / "raw_metrics.csv"
+    df.to_csv(output_path, index=False)
 
     print(f"Extracted {len(df)} metrics")
-    return "/tmp/raw_metrics.csv"
+    return str(output_path)
 
 
 def validate_data(**context):
@@ -116,11 +125,11 @@ def transform_features(**context):
     df["cpu_rolling_mean"] = df["CPU_Usage"].rolling(window=3, min_periods=1).mean()
     df["cpu_rolling_std"] = df["CPU_Usage"].rolling(window=3, min_periods=1).std().fillna(0)
 
-    output_path = "/tmp/transformed_metrics.csv"
+    output_path = Path(file_path).with_name("transformed_metrics.csv")
     df.to_csv(output_path, index=False)
 
     print(f"Transformed {len(df)} records")
-    return output_path
+    return str(output_path)
 
 
 def run_predictions(**context):
@@ -135,7 +144,9 @@ def run_predictions(**context):
     response = requests.post(api_url, json=payload)
     results = response.json()
 
-    pd.DataFrame(results["results"]).to_csv("/tmp/predictions.csv", index=False)
+    pd.DataFrame(results["results"]).to_csv(
+        Path(file_path).with_name("predictions.csv"), index=False
+    )
 
     print(f"Predicted {results['total']} records, found {results['anomalies_detected']} anomalies")
     return results
@@ -145,6 +156,7 @@ def store_results(**context):
     """Store results in database."""
     ti = context["ti"]
     ti.xcom_pull(task_ids="run_predictions")
+    transformed_path = ti.xcom_pull(task_ids="transform_features")
 
     try:
         create_engine = import_module("sqlalchemy").create_engine
@@ -153,7 +165,7 @@ def store_results(**context):
 
     engine = create_engine("postgresql://user:password@localhost:5432/anomaly_db")
 
-    df_predictions = pd.read_csv("/tmp/predictions.csv")
+    df_predictions = pd.read_csv(Path(transformed_path).with_name("predictions.csv"))
     df_predictions["pipeline_run"] = context["ds"]
     df_predictions.to_sql("predictions", engine, if_exists="append", index=False)
 

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import joblib
+from src.paths import OUTPUTS_DIR
 
 
-def load_model(path: str = "outputs/model_results.pkl"):
+def load_model(path: str | Path = OUTPUTS_DIR / "model_results.pkl"):
 	"""Load the saved model bundle produced by notebook training."""
 	results = joblib.load(path)
 	model_bundle = results.get("Random Forest")

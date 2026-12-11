@@ -1,5 +1,7 @@
 import os
+from src.paths import PROJECT_ROOT
 from sqlalchemy import create_engine, Column, Integer, Float, String, DateTime, Boolean
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime
@@ -50,7 +52,9 @@ class DataQuality(Base):
     error_message = Column(String(500))
 
 # Database connection
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./anomaly_db.sqlite3")
+DATABASE_URL = os.getenv("DATABASE_URL") or URL.create(
+    "sqlite", database=str(PROJECT_ROOT / "anomaly_db.sqlite3")
+)
 engine = create_engine(DATABASE_URL, future=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 

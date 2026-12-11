@@ -1,0 +1,7 @@
+# Install in a separate environment with matching official Airflow constraints.
+apache-airflow>=2.10,<3
+boto3
+pandas
+requests
+sqlalchemy
+psycopg2-binary

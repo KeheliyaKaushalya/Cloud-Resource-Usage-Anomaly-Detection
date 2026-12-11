@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 import joblib
 import os
+from src.paths import OUTPUTS_DIR
 import pandas as pd
 import numpy as np
 from typing import List, Dict
@@ -23,8 +24,8 @@ app.add_middleware(
 
 # Load trained model
 def load_artifacts():
-    results_path = "outputs/model_results.pkl"
-    preprocessed_path = "outputs/preprocessed_data.pkl"
+    results_path = OUTPUTS_DIR / "model_results.pkl"
+    preprocessed_path = OUTPUTS_DIR / "preprocessed_data.pkl"
 
     if not os.path.exists(results_path):
         raise FileNotFoundError(f"Missing model artifacts: {results_path}")

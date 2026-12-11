@@ -8,6 +8,7 @@ from sklearn.metrics import (confusion_matrix, ConfusionMatrixDisplay,
                               roc_curve, roc_auc_score, accuracy_score,
                               precision_score, recall_score, f1_score)
 import os, warnings
+from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
 warnings.filterwarnings('ignore')
 
 # ── Page config ───────────────────────────────────────────────
@@ -23,7 +24,7 @@ st.set_page_config(
 @st.cache_data
 def load_raw_data():
     # Your actual file is cloud_dataset.csv in data/
-    path = 'data/cloud_dataset.csv'
+    path = DATA_DIR / 'cloud_dataset.csv'
     df = pd.read_csv(path)
     return df
 
@@ -34,7 +35,7 @@ def load_models():
     Tries to also load model_results.pkl — if it doesn't exist yet,
     re-trains models on the spot from preprocessed_data.pkl
     """
-    pkl_path = 'outputs/preprocessed_data.pkl'
+    pkl_path = OUTPUTS_DIR / 'preprocessed_data.pkl'
     if not os.path.exists(pkl_path):
         st.error("outputs/preprocessed_data.pkl not found. Run notebook 02 first.")
         st.stop()
@@ -78,14 +79,14 @@ def load_models():
 
     # Load encoders if they exist
     encoders = {}
-    for enc_file in os.listdir('outputs'):
+    for enc_file in os.listdir(OUTPUTS_DIR):
         if enc_file.startswith('encoder_') and enc_file.endswith('.pkl'):
             col_name = enc_file.replace('encoder_','').replace('.pkl','')
-            with open(f'outputs/{enc_file}', 'rb') as f:
+            with open(OUTPUTS_DIR / enc_file, 'rb') as f:
                 encoders[col_name] = pickle.load(f)
 
     # Load or re-train model results
-    results_path = 'outputs/model_results.pkl'
+    results_path = OUTPUTS_DIR / 'model_results.pkl'
     if os.path.exists(results_path):
         with open(results_path, 'rb') as f:
             results = pickle.load(f)
@@ -168,7 +169,7 @@ page = st.sidebar.radio("Navigate to:", [
 # Show existing saved figures in sidebar
 st.sidebar.markdown("---")
 st.sidebar.markdown("**Saved Outputs**")
-fig_dir = 'outputs/figures'
+fig_dir = OUTPUTS_DIR / 'figures'
 if os.path.exists(fig_dir):
     figs = [f for f in os.listdir(fig_dir) if f.endswith('.png')]
     for fig_name in figs:
@@ -321,7 +322,7 @@ elif page == "🔍 EDA":
         st.subheader("Saved EDA Figures from Notebooks")
 
         # Check both figure locations
-        fig_dirs = ['outputs/figures', 'notebooks/outputs/figures']
+        fig_dirs = [OUTPUTS_DIR / 'figures', NOTEBOOK_OUTPUTS_DIR / 'figures']
         all_figs = {}
         for d in fig_dirs:
             if os.path.exists(d):
@@ -442,7 +443,7 @@ elif page == "⚙️ Preprocessing":
         'outputs/model_results.pkl':         'All 3 trained model objects + predictions',
     }
     for path, desc in output_files.items():
-        exists = os.path.exists(path)
+        exists = (PROJECT_ROOT / path).exists()
         icon   = "✅" if exists else "❌"
         st.write(f"{icon} `{path}` — {desc}")
 
@@ -490,7 +491,7 @@ elif page == "🤖 Model Results":
             'Model Comparison':    'outputs/figures/model_comparison.png',
             'Feature Importance':  'outputs/figures/rf_feature_importance.png',
         }
-        existing = {k: v for k, v in saved_figs.items() if os.path.exists(v)}
+        existing = {k: str(PROJECT_ROOT / v) for k, v in saved_figs.items() if (PROJECT_ROOT / v).exists()}
 
         if existing:
             st.subheader("Saved Evaluation Figures")
@@ -565,7 +566,7 @@ elif page == "🤖 Model Results":
             'notebooks/outputs/results/FINAL_RESULTS.csv',
             'notebooks/outputs/results/FINAL_OFFICIAL_RESULTS.csv',
         ]
-        existing_csvs = [p for p in result_csvs if os.path.exists(p)]
+        existing_csvs = [PROJECT_ROOT / p for p in result_csvs if (PROJECT_ROOT / p).exists()]
         if existing_csvs:
             st.markdown("---")
             st.subheader("Saved Results CSVs")
