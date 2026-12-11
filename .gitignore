@@ -46,6 +46,9 @@ anomaly_db.sqlite3-*
 .DS_Store
 Thumbs.db
 
+# Local offline experiments (legacy serving artifacts remain tracked)
+outputs/leakage_free/
+
 # Keep data/, outputs/ and notebooks/outputs/ tracked for now:
 # the application depends on the existing dataset and model artifacts.
 # Additional virtual environments
