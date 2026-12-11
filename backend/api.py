@@ -2,6 +2,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from src.models import load_serving_bundle
+from src.evaluate import evaluate_bundle
 from src.preprocess import preprocess_data
 import pandas as pd
 from typing import List, Dict
@@ -26,7 +27,9 @@ def load_artifacts():
     return bundle["models"]["Random Forest"], bundle["preprocessor"]
 
 
-model, preprocessor = load_artifacts()
+serving_bundle = load_serving_bundle()
+model, preprocessor = serving_bundle["models"]["Random Forest"], serving_bundle["preprocessor"]
+validation_report = evaluate_bundle(serving_bundle)
 FEATURE_ORDER = list(getattr(model, "feature_names_in_", []))
 
 # Logging setup
@@ -170,6 +173,10 @@ async def model_info():
         "n_estimators": model.n_estimators,
         "performance": None,  # Final test metrics are not available yet.
         "evaluation_status": "validation_only",
+        "validation_metrics": validation_report["models"]["Random Forest"]["metrics"],
+        "validation_rows": validation_report["rows"],
+        "validation_anomaly_count": validation_report["anomaly_count"],
+        "validation_decision_rule": validation_report["decision_rule"],
         "workload_types": preprocessor["encoder"].categories_[0].tolist(),
         "unknown_user_code": -1,
     }

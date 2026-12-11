@@ -69,6 +69,13 @@ def test_model_info(client, fake_model):
     assert body["n_estimators"] == fake_model.n_estimators
     assert body["performance"] is None
     assert body["evaluation_status"] == "validation_only"
+    from src.evaluate import evaluate_bundle
+    from src.models import load_serving_bundle
+    report = evaluate_bundle(load_serving_bundle())
+    assert body["validation_rows"] == report["rows"]
+    assert body["validation_anomaly_count"] == report["anomaly_count"]
+    assert body["validation_decision_rule"] == "model_default"
+    assert body["validation_metrics"] == report["models"]["Random Forest"]["metrics"]
 
 
 @pytest.mark.parametrize("endpoint", ["/predict", "/predict/batch"])
