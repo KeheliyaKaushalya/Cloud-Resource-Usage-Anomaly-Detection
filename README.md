@@ -79,7 +79,7 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | XGBoost | 99.96% | 1.0000 |
 | Isolation Forest | 41.23% | 0.1101 |
 
-**Evaluation caveat:** the legacy deployed artifacts and reported metrics below were produced by the previous leakage-prone workflow. The updated preprocessing notebook creates a separate chronological train/validation/test experiment, with training-only imputation, encoding, scaling and SMOTENC. The model notebook compares validation scores only; do not run the legacy evaluation notebook for this experiment. The held-out test set is reserved for the final frozen model and threshold. The new experiment does not yet correct training-serving skew or validate real-world model accuracy.
+**Evaluation caveat:** the legacy deployed artifacts and reported metrics below were produced by the previous leakage-prone workflow. The updated preprocessing notebook creates a separate chronological train/validation/test experiment, with training-only imputation, encoding, scaling and SMOTENC. The model notebook compares validation scores only; do not run the legacy evaluation notebook for this experiment. The held-out test set is reserved for the final frozen model and threshold. Feature calculations now share one module, but the legacy API and offline experiment deliberately retain different profiles until serving artifacts and transformations are migrated. The experiment does not yet validate real-world model accuracy.
 
 ## Technology stack
 
@@ -167,7 +167,7 @@ Open <http://localhost:8501>.
 | Model Results | Metrics, confusion matrices, ROC curves and results export |
 | Live Prediction | Simulate input readings and compare predictions from the three models |
 
-Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Some engineered features are approximated at prediction time.
+Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Choose a dataset timestamp for the simulated reading. The shared feature adapter computes ratios, hour, day of week and single-reading rolling statistics, then uses the saved legacy encoders and scaler. No preceding readings are available, so rolling means equal the current values and rolling standard deviation is zero. The legacy models are experimental and not validated for operational decisions.
 
 ### FastAPI backend
 
@@ -201,7 +201,7 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 }
 ```
 
-For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The current API accepts `Batch`, `Interactive` and `Streaming` workload values, which do not match the dataset categories. The example follows the existing API contract solely to demonstrate request formatting. Inference preprocessing is not yet aligned with training, so prediction responses should not be relied upon operationally.
+For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The current API accepts `Batch`, `Interactive` and `Streaming` workload values, which do not match the dataset categories. The example follows the existing API contract solely to demonstrate request formatting. The API uses the shared feature module with its legacy three-reading profile and existing categorical encoding. Inference preprocessing is not yet aligned with training, so prediction responses should not be relied upon operationally.
 
 ### Optional database initialization
 
@@ -222,7 +222,7 @@ python -m pytest -v
 
 For notebook development and optional coverage tooling, use `requirements-dev.txt` instead.
 
-The current suite checks API responses, basic input handling, model loading and portable filesystem paths. It does not validate end-to-end ML correctness or production readiness. The preceding stabilization test run reported 18 passing tests; local results can differ depending on environment and artifact compatibility.
+The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. The known API defects remain strict expected failures. Tests do not establish model accuracy or production readiness.
 
 ## Notebook development
 
@@ -234,6 +234,18 @@ python -m jupyter notebook
 ```
 
 Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). The existing serving artifacts are unchanged. Do not run `04_evaluation.ipynb` for this experiment: it still reads legacy artifacts and contains hardcoded metrics. The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
+
+## Shared feature engineering
+
+`src/feature_engineering.py` defines the common ordered 13-feature schema, resource ratios, time features and rolling statistics. Both timestamp spellings (`Timestamp` and `timestamp`) are supported, but callers must provide exactly one. The function is stateless: it uses only the supplied readings and returns rows in chronological order with their original indices.
+
+| Profile | Window | Rolling scope | Ratio epsilon |
+| --- | --- | --- | --- |
+| Offline experiment (`TRAINING_PROFILE`) | 5 | Per user | 1e-5 |
+| Existing API (`LEGACY_API_PROFILE`) | 3 | Entire request | 1e-6 |
+| Existing dashboard (`LEGACY_MODEL_PROFILE`) | 5 | Entire input (one reading) | 1e-5 |
+
+The legacy profiles are explicit compatibility adapters, not a claim of training-serving parity. The API retains its existing category mapping and does not apply the saved scaler yet. The dashboard applies its saved legacy transformations and rejects unknown categories or incompatible feature schemas instead of fabricating zero-valued features. The next preprocessing migration must align the serving schema, fitted transformations and model artifacts together. No legacy or experimental model files are replaced by this refactor.
 
 ## Repository structure
 
@@ -256,7 +268,9 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   └── model_training.py       # Reserved training module
 ├── src/
 │   ├── paths.py                # Shared project paths
-│   ├── preprocess.py           # Existing preprocessing helper
+│   ├── feature_engineering.py  # Shared feature schema and calculation profiles
+│   ├── preprocess.py           # Legacy serving adapters
+│   ├── training_preprocessing.py # Leakage-safe offline preprocessing
 │   ├── models.py               # Model loading
 │   └── evaluate.py             # Reserved evaluation module
 ├── tests/                      # API, input and portability tests

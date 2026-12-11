@@ -9,6 +9,8 @@ from sklearn.metrics import (confusion_matrix, ConfusionMatrixDisplay,
                               precision_score, recall_score, f1_score)
 import os, warnings
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
+from src.preprocess import dashboard_features
+from src.feature_engineering import CATEGORICAL
 warnings.filterwarnings('ignore')
 
 # ── Page config ───────────────────────────────────────────────
@@ -635,8 +637,8 @@ elif page == "🎯 Live Prediction":
                         key=f"other_{col}"
                     )
 
-        # Categorical inputs using saved encoders
-        cat_cols = df_sample.select_dtypes(include='object').columns.tolist()
+        # Keep raw categorical values; the shared adapter applies saved encoders.
+        cat_cols = [col for col in CATEGORICAL if col in df_sample.columns]
         if cat_cols:
             st.subheader("Categorical Features")
             cat_col1, cat_col2 = st.columns(2)
@@ -644,46 +646,18 @@ elif page == "🎯 Live Prediction":
                 options = df_sample[col].dropna().unique().tolist()
                 target  = cat_col1 if i % 2 == 0 else cat_col2
                 chosen  = target.selectbox(f"{col}", options, key=f"cat_{col}")
-                if col in encoders:
-                    try:
-                        user_inputs[col] = int(encoders[col].transform([chosen])[0])
-                    except:
-                        user_inputs[col] = 0
-                else:
-                    user_inputs[col] = 0
+                user_inputs[col] = chosen
 
+        # Use an explicit dataset timestamp rather than encoding it as a category.
+        timestamps = df_sample['Timestamp'].dropna().unique().tolist()
+        user_inputs['Timestamp'] = st.selectbox("Timestamp", timestamps)
+        st.caption("Single-reading simulation: rolling means use this reading; rolling standard deviation is zero. No historical readings are supplied.")
+        st.warning("Legacy models: experimental predictions only. Training/serving alignment and artifact compatibility are not yet validated.")
         st.markdown("---")
 
         if st.button("🔍 Predict Anomaly", type="primary", use_container_width=True):
-
-            # Build feature vector in correct order
-            if feature_names:
-                row = {}
-                for feat in feature_names:
-                    if feat in user_inputs:
-                        row[feat] = user_inputs[feat]
-                    else:
-                        # Engineered features — approximate from inputs
-                        base = feat.replace('_roll_mean','').replace('_roll_std','').replace('_diff','')
-                        row[feat] = user_inputs.get(base, 0.0)
-                X_input = pd.DataFrame([row])[feature_names]
-            else:
-                X_input = pd.DataFrame([user_inputs])
-
-            # Scale
-            try:
-                X_scaled = scaler.transform(X_input)
-            except Exception as e:
-                # Column mismatch — fill missing with 0
-                st.warning(f"Scaling adjustment needed: {e}")
-                X_input_aligned = pd.DataFrame(
-                    np.zeros((1, len(scaler.mean_))),
-                    columns=feature_names or X_input.columns
-                )
-                for col in X_input.columns:
-                    if col in X_input_aligned.columns:
-                        X_input_aligned[col] = X_input[col].values
-                X_scaled = scaler.transform(X_input_aligned)
+            X_scaled = dashboard_features(pd.DataFrame([user_inputs]), encoders=encoders,
+                                          scaler=scaler, feature_names=feature_names)
 
             # Predictions
             st.subheader("Prediction Results")
