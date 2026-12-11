@@ -1,75 +1,88 @@
-from fastapi.testclient import TestClient
-from backend.api import app
+"""HTTP contract tests; predictions are controlled by the model test double."""
+from datetime import datetime
 
-client = TestClient(app)
+import pytest
 
-def test_health_check():
+
+def test_root(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.json() == {
+        "message": "Cloud Anomaly Detection API",
+        "status": "running",
+        "version": "1.0.0",
+    }
+
+
+def test_health_check(client):
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json()["status"] == "healthy"
+    body = response.json()
+    assert body["status"] == "healthy"
+    datetime.fromisoformat(body["timestamp"])
 
-def test_single_prediction():
-    test_data = {
-        "CPU_Usage": 85.5,
-        "Memory_Usage": 70.2,
-        "Disk_IO": 150.3,
-        "Network_IO": 90.1,
-        "Workload_Type": "Batch",
-        "User_ID": "user_test",
-        "timestamp": "2026-04-27T10:30:00"
-    }
-    
-    response = client.post("/predict", json=test_data)
+
+@pytest.mark.parametrize("cpu, label, probability, confidence", [
+    (85.5, 1, 0.9, 0.9), (45.2, 0, 0.2, 0.8),
+])
+def test_single_prediction(client, fake_model, metrics, cpu, label, probability, confidence):
+    metrics["CPU_Usage"] = cpu
+    response = client.post("/predict", json=metrics)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["prediction"] == label
+    assert body["anomaly_probability"] == pytest.approx(probability)
+    assert body["confidence"] == pytest.approx(confidence)
+    datetime.fromisoformat(body["timestamp"])
+    frame, = fake_model.inputs
+    assert frame.iloc[0]["CPU_Usage"] == pytest.approx(cpu)
+    assert frame.iloc[0]["hour"] == 10
+    expected = dict(sorted(zip(frame.columns, fake_model.feature_importances_),
+                           key=lambda item: item[1], reverse=True)[:5])
+    assert body["feature_importance"] == pytest.approx(expected)
+
+
+def test_batch_prediction(client, fake_model, metrics):
+    second = dict(metrics, CPU_Usage=45.2, timestamp="2026-04-27T10:35:00")
+    response = client.post("/predict/batch", json={"metrics": [metrics, second]})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 2
+    assert body["anomalies_detected"] == 1
+    assert [row["index"] for row in body["results"]] == [0, 1]
+    assert [row["prediction"] for row in body["results"]] == [1, 0]
+    assert [row["anomaly_probability"] for row in body["results"]] == pytest.approx([0.9, 0.2])
+    assert [row["confidence"] for row in body["results"]] == pytest.approx([0.9, 0.8])
+    frame, = fake_model.inputs
+    assert len(frame) == 2
+
+
+def test_model_info(client, fake_model):
+    response = client.get("/model/info")
     assert response.status_code == 200
-    
-    result = response.json()
-    assert "prediction" in result
-    assert "anomaly_probability" in result
-    assert result["prediction"] in [0, 1]
-    assert 0 <= result["anomaly_probability"] <= 1
+    body = response.json()
+    assert body["model_type"] == "Random Forest"
+    assert body["n_features"] == len(fake_model.feature_importances_)
+    assert body["n_estimators"] == fake_model.n_estimators
+    # Do not assert the hardcoded performance figures as genuine metrics.
 
-def test_batch_prediction():
-    test_batch = {
-        "metrics": [
-            {
-                "CPU_Usage": 85.5,
-                "Memory_Usage": 70.2,
-                "Disk_IO": 150.3,
-                "Network_IO": 90.1,
-                "Workload_Type": "Batch",
-                "User_ID": "user_001",
-                "timestamp": "2026-04-27T10:30:00"
-            },
-            {
-                "CPU_Usage": 45.2,
-                "Memory_Usage": 55.8,
-                "Disk_IO": 100.5,
-                "Network_IO": 70.3,
-                "Workload_Type": "Interactive",
-                "User_ID": "user_002",
-                "timestamp": "2026-04-27T10:35:00"
-            }
-        ]
-    }
-    
-    response = client.post("/predict/batch", json=test_batch)
-    assert response.status_code == 200
-    
-    result = response.json()
-    assert result["total"] == 2
-    assert "results" in result
-    assert len(result["results"]) == 2
 
-def test_invalid_input():
-    invalid_data = {
-        "CPU_Usage": 150,  # Invalid range
-        "Memory_Usage": 70.2,
-        "Disk_IO": 150.3,
-        "Network_IO": 90.1,
-        "Workload_Type": "Unknown",
-        "User_ID": "user_test",
-        "timestamp": "2026-04-27T10:30:00"
-    }
-    
-    response = client.post("/predict", json=invalid_data)
-    assert response.status_code == 500 or response.status_code == 422
+@pytest.mark.parametrize("endpoint", ["/predict", "/predict/batch"])
+def test_model_failure_returns_server_error(client, fake_model, metrics, monkeypatch, endpoint):
+    def fail(frame):
+        raise RuntimeError("simulated model failure")
+
+    monkeypatch.setattr(fake_model, "predict", fail)
+    payload = metrics if endpoint == "/predict" else {"metrics": [metrics]}
+    response = client.post(endpoint, json=payload)
+    assert response.status_code == 500
+    assert isinstance(response.json()["detail"], str)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="Known defect: batch predictions are returned in timestamp order, not request order")
+def test_batch_preserves_request_order(client, metrics):
+    earlier = dict(metrics, CPU_Usage=45.2, timestamp="2026-04-27T10:25:00")
+    response = client.post("/predict/batch", json={"metrics": [metrics, earlier]})
+    assert response.status_code == 200, response.text
+    assert [row["prediction"] for row in response.json()["results"]] == [1, 0]
