@@ -30,9 +30,9 @@ def test_required_field(client, fake_model, metrics, field):
     assert fake_model.inputs == []
 
 
-@pytest.mark.parametrize("workload", ["Batch", "Interactive", "Streaming"])
+@pytest.mark.parametrize("workload", ["Web_Service", "Database_Query", "Video_Streaming", "Crypto_Mining", "Backup"])
 def test_currently_supported_workload_types(client, metrics, workload):
-    # These are the current API categories, NOT the dataset categories.
+    # Categories learned from the training partition.
     metrics["Workload_Type"] = workload
     assert client.post("/predict", json=metrics).status_code == 200
 

@@ -1,13 +1,12 @@
 """Shared feature formulas and integration adapters, independent of model accuracy."""
-import joblib
 import numpy as np
 import pandas as pd
 import pytest
 from pandas.testing import assert_frame_equal
 
-from src.feature_engineering import FEATURES, LEGACY_API_PROFILE, TRAINING_PROFILE, engineer_features
-from src.paths import OUTPUTS_DIR
-from src.preprocess import dashboard_features, preprocess_data
+from src.feature_engineering import FEATURES, TRAINING_PROFILE, engineer_features
+from src.preprocess import dashboard_features, preprocess_data, SCALED
+from src.models import load_serving_bundle
 from src.training_preprocessing import engineer_partition, NUMERIC
 
 
@@ -57,33 +56,29 @@ def test_training_adapter_matches_shared_features(metrics):
     assert_frame_equal(engineer_partition(partition, medians), expected)
 
 
-def test_legacy_api_adapter_matches_request_features(client, fake_model, metrics):
+def test_api_adapter_matches_request_features(client, fake_model, metrics):
     second = dict(metrics, CPU_Usage=20, User_ID='another', timestamp='2026-04-27T10:35:00')
     raw = pd.DataFrame([metrics, second])
     response = client.post('/predict/batch', json={'metrics':[metrics, second]})
     assert response.status_code == 200
     expected = preprocess_data(raw)
     assert_frame_equal(fake_model.inputs[0], expected)
-    assert expected.cpu_rolling_mean.tolist() == pytest.approx([85.5, 52.75])
-    unencoded = engineer_features(raw, profile=LEGACY_API_PROFILE)
-    np.testing.assert_allclose(expected.cpu_mem_ratio, unencoded.cpu_mem_ratio)
+    p = load_serving_bundle()['preprocessor']
+    numerical = pd.DataFrame(p['scaler'].inverse_transform(expected[SCALED]), columns=SCALED)
+    assert numerical.cpu_rolling_mean.tolist() == pytest.approx([85.5, 20])
 
 
 @pytest.fixture(scope='module')
-def saved_transforms():
-    scaler = joblib.load(OUTPUTS_DIR / 'preprocessed_data.pkl')['scaler']
-    encoders = {name: joblib.load(OUTPUTS_DIR / f'encoder_{name}.pkl')
-                for name in ['User_ID', 'Workload_Type']}
-    return encoders, scaler
+def serving_bundle():
+    return load_serving_bundle()
 
 
-def test_dashboard_uses_actual_features_and_saved_transforms(metrics, saved_transforms):
-    encoders, scaler = saved_transforms
-    metrics.update(User_ID='user_1', Workload_Type='Web_Service')
+def test_dashboard_uses_actual_features_and_saved_transforms(metrics, serving_bundle):
+    p = serving_bundle['preprocessor']
     raw = pd.DataFrame([metrics])
-    scaled = dashboard_features(raw, encoders=encoders, scaler=scaler)
+    scaled = dashboard_features(raw, preprocessor=p)
     assert list(scaled.columns) == FEATURES
-    values = dict(zip(FEATURES, scaler.inverse_transform(scaled)[0]))
+    values = dict(zip(SCALED, p['scaler'].inverse_transform(scaled[SCALED])[0]))
     assert values['cpu_rolling_mean'] == pytest.approx(metrics['CPU_Usage'])
     assert values['mem_rolling_mean'] == pytest.approx(metrics['Memory_Usage'])
     assert values['cpu_rolling_std'] == pytest.approx(0, abs=1e-8)
@@ -91,23 +86,18 @@ def test_dashboard_uses_actual_features_and_saved_transforms(metrics, saved_tran
     assert values['day_of_week'] == pytest.approx(0, abs=1e-8)
     assert values['cpu_mem_ratio'] == pytest.approx(85.5 / (70.2 + 1e-5))
     assert values['net_disk_ratio'] == pytest.approx(90.1 / (150.3 + 1e-5))
-    for name in encoders:
-        assert values[name] == pytest.approx(encoders[name].transform([metrics[name]])[0], abs=1e-8)
-    models = joblib.load(OUTPUTS_DIR / 'model_results.pkl')
-    for bundle in models.values():
-        assert bundle['model'].predict(scaled).shape == (1,)
+    np.testing.assert_allclose(scaled[['Workload_Type','User_ID']], p['encoder'].transform(raw[['Workload_Type','User_ID']]))
+    for model in serving_bundle['models'].values():
+        assert model.predict(scaled).shape == (1,)
 
 
-def test_dashboard_rejects_unknown_categories(metrics, saved_transforms):
-    encoders, scaler = saved_transforms
-    metrics.update(User_ID='not-in-training', Workload_Type='Web_Service')
-    with pytest.raises(ValueError):
-        dashboard_features(pd.DataFrame([metrics]), encoders=encoders, scaler=scaler)
+def test_dashboard_encodes_unknown_user_with_training_sentinel(metrics, serving_bundle):
+    metrics.update(User_ID='not-in-training')
+    result = dashboard_features(pd.DataFrame([metrics]), preprocessor=serving_bundle['preprocessor'])
+    assert result.User_ID.iloc[0] == -1
 
 
-def test_dashboard_rejects_mismatched_schema(metrics, saved_transforms):
-    encoders, scaler = saved_transforms
-    metrics.update(User_ID='user_1', Workload_Type='Web_Service')
+def test_dashboard_rejects_mismatched_schema(metrics, serving_bundle):
+    p = dict(serving_bundle['preprocessor'], feature_order=FEATURES[:-1])
     with pytest.raises(ValueError, match='schema'):
-        dashboard_features(pd.DataFrame([metrics]), encoders=encoders, scaler=scaler,
-                           feature_names=FEATURES[:-1])
+        dashboard_features(pd.DataFrame([metrics]), preprocessor=p)

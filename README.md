@@ -19,9 +19,9 @@ The project is currently a research and application prototype. Its existing mode
 
 ```mermaid
 flowchart TD
-    A[Cloud usage dataset] --> B[EDA and preprocessing notebooks]
-    B --> C[Model training and evaluation notebooks]
-    C --> D[Saved model and preprocessing artifacts]
+    A[Cloud usage dataset] --> B[Chronological split and fitted preprocessing]
+    B --> C[Serving bundle build and validation]
+    C --> D[Matched serving bundle]
     D --> E[Streamlit dashboard]
     D --> F[FastAPI prediction service]
     G[Airflow prototype] -. planned integration .-> F
@@ -29,7 +29,7 @@ flowchart TD
     F -. planned instrumentation .-> I[Prometheus / Grafana]
 ```
 
-The dashboard and API currently load saved artifacts independently. Dashed connections indicate incomplete or planned integrations, not a verified deployed system.
+The dashboard and API load the same serving bundle and apply the same fitted preprocessing. Dashed connections indicate incomplete or planned integrations, not a verified deployed system.
 
 ## Dataset
 
@@ -79,7 +79,7 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | XGBoost | 99.96% | 1.0000 |
 | Isolation Forest | 41.23% | 0.1101 |
 
-**Evaluation caveat:** the legacy deployed artifacts and reported metrics below were produced by the previous leakage-prone workflow. The updated preprocessing notebook creates a separate chronological train/validation/test experiment, with training-only imputation, encoding, scaling and SMOTENC. The model notebook compares validation scores only; do not run the legacy evaluation notebook for this experiment. The held-out test set is reserved for the final frozen model and threshold. Feature calculations now share one module, but the legacy API and offline experiment deliberately retain different profiles until serving artifacts and transformations are migrated. The experiment does not yet validate real-world model accuracy.
+**Evaluation caveat:** the historical results above came from a leakage-prone workflow and are not the current serving metrics. The new serving bundle is trained using chronological partitions and training-only imputation, encoding, scaling and SMOTENC. The dashboard displays actual validation results from this bundle. The final test partition remains reserved for the frozen model and threshold. Neither validation results nor preprocessing parity establish real-world model accuracy.
 
 ## Technology stack
 
@@ -147,7 +147,15 @@ Install `requirements-dev.txt` only when notebook development or the complete de
 
 ### 4. Check existing artifacts
 
-The repository includes `outputs/model_results.pkl`, `outputs/preprocessed_data.pkl` and categorical encoders. Preserve these files; they are required by the current application. Existing models were serialized with different library versions from the scaler and encoders, and XGBoost may emit serialization warnings. Loading successfully does not establish prediction correctness. Only load trusted pickle/joblib files.
+The application now uses the tracked `outputs/serving_bundle.pkl`, which contains all three models, their matching fitted encoder, scaler and medians, the feature contract, dependency versions and validation results. Install the pinned ML requirements; the loader checks the bundle's library versions and feature schema. Only load trusted pickle/joblib files. The older model and preprocessing files remain in the repository for historical notebook compatibility, but are no longer loaded by the API or dashboard.
+
+To regenerate the serving bundle with the same training settings (no notebook installation required):
+
+```bash
+python -m src.build_serving_bundle
+```
+
+This is an explicit offline migration command, not automatic retraining during application startup. It does not score the final test partition. Restart the API and dashboard after rebuilding.
 
 ## Running the application
 
@@ -167,7 +175,7 @@ Open <http://localhost:8501>.
 | Model Results | Metrics, confusion matrices, ROC curves and results export |
 | Live Prediction | Simulate input readings and compare predictions from the three models |
 
-Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Choose a dataset timestamp for the simulated reading. The shared feature adapter computes ratios, hour, day of week and single-reading rolling statistics, then uses the saved legacy encoders and scaler. No preceding readings are available, so rolling means equal the current values and rolling standard deviation is zero. The legacy models are experimental and not validated for operational decisions.
+Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Choose a dataset timestamp for the simulated reading. The shared feature adapter computes ratios, hour, day of week and single-reading rolling statistics, then uses the same training-fitted encoder and numerical scaler as the API. No preceding readings are available, so rolling means equal the current values and rolling standard deviation is zero. The models are experimental and not validated for operational decisions.
 
 ### FastAPI backend
 
@@ -183,7 +191,7 @@ Open the interactive API documentation at <http://localhost:8000/docs> or the he
 | --- | --- | --- |
 | GET | `/` | Service information |
 | GET | `/health` | Basic service health response |
-| GET | `/model/info` | Model information (some values are hardcoded) |
+| GET | `/model/info` | Model information and fitted workload categories (final test metrics pending) |
 | POST | `/predict` | Single Random Forest prediction |
 | POST | `/predict/batch` | Batch Random Forest predictions |
 
@@ -195,13 +203,13 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
   "Memory_Usage": 70.2,
   "Disk_IO": 150.3,
   "Network_IO": 90.1,
-  "Workload_Type": "Batch",
-  "User_ID": "user_test",
+  "Workload_Type": "Web_Service",
+  "User_ID": "user_1",
   "timestamp": "2026-04-27T10:30:00"
 }
 ```
 
-For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The current API accepts `Batch`, `Interactive` and `Streaming` workload values, which do not match the dataset categories. The example follows the existing API contract solely to demonstrate request formatting. The API uses the shared feature module with its legacy three-reading profile and existing categorical encoding. Inference preprocessing is not yet aligned with training, so prediction responses should not be relied upon operationally.
+For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports final performance as pending.
 
 ### Optional database initialization
 
@@ -222,7 +230,7 @@ python -m pytest -v
 
 For notebook development and optional coverage tooling, use `requirements-dev.txt` instead.
 
-The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. The known API defects remain strict expected failures. Tests do not establish model accuracy or production readiness.
+The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. Invalid timestamp and empty batch handling remain strict expected failures; batch ordering is now fixed. Tests do not establish model accuracy or production readiness.
 
 ## Notebook development
 
@@ -233,19 +241,15 @@ python -m pip install -r requirements-dev.txt
 python -m jupyter notebook
 ```
 
-Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). The existing serving artifacts are unchanged. Do not run `04_evaluation.ipynb` for this experiment: it still reads legacy artifacts and contains hardcoded metrics. The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
+Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). Notebook runs do not replace the serving bundle; use the explicit build command above. Do not run `04_evaluation.ipynb` for this experiment: it still reads legacy artifacts and contains hardcoded metrics. The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
 
 ## Shared feature engineering
 
 `src/feature_engineering.py` defines the common ordered 13-feature schema, resource ratios, time features and rolling statistics. Both timestamp spellings (`Timestamp` and `timestamp`) are supported, but callers must provide exactly one. The function is stateless: it uses only the supplied readings and returns rows in chronological order with their original indices.
 
-| Profile | Window | Rolling scope | Ratio epsilon |
-| --- | --- | --- | --- |
-| Offline experiment (`TRAINING_PROFILE`) | 5 | Per user | 1e-5 |
-| Existing API (`LEGACY_API_PROFILE`) | 3 | Entire request | 1e-6 |
-| Existing dashboard (`LEGACY_MODEL_PROFILE`) | 5 | Entire input (one reading) | 1e-5 |
+Training, FastAPI and Streamlit now use `TRAINING_PROFILE`: five-reading causal rolling windows per user and ratio epsilon `1e-5`. `src/preprocess.py` applies the same training-fitted medians, ordinal encoder and numerical-only scaler in both training and inference. Unknown category codes are -1; API workload validation intentionally rejects unsupported workload values before transformation. No fitting or resampling happens at inference time. Single readings lack history, so rolling means use the current observation and rolling standard deviation is zero. Legacy profiles are retained only as historical definitions, not used for active serving.
 
-The legacy profiles are explicit compatibility adapters, not a claim of training-serving parity. The API retains its existing category mapping and does not apply the saved scaler yet. The dashboard applies its saved legacy transformations and rejects unknown categories or incompatible feature schemas instead of fabricating zero-valued features. The next preprocessing migration must align the serving schema, fitted transformations and model artifacts together. No legacy or experimental model files are replaced by this refactor.
+The bundle stores a dataset fingerprint (line-ending normalized), library versions and the ordered feature contract. It is a matched artifact, not yet a full model registry. The old artifacts and their inconsistent serialized library versions are preserved for historical reference.
 
 ## Repository structure
 
@@ -261,7 +265,7 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   └── cloud_dataset.csv
 ├── notebooks/                  # EDA, preprocessing, training, evaluation
 │   └── outputs/                # Notebook figures and results
-├── outputs/                    # Saved models, encoders, figures and results
+├── outputs/                    # Matched serving bundle and historical artifacts
 ├── pipelines/
 │   ├── airflow_dag.py          # Prototype orchestration
 │   ├── data_ingestion.py       # Reserved ingestion module
@@ -269,9 +273,10 @@ Cloud-Resource-Usage-Anomaly-Detection/
 ├── src/
 │   ├── paths.py                # Shared project paths
 │   ├── feature_engineering.py  # Shared feature schema and calculation profiles
-│   ├── preprocess.py           # Legacy serving adapters
+│   ├── preprocess.py           # Shared fitted transformations
 │   ├── training_preprocessing.py # Leakage-safe offline preprocessing
-│   ├── models.py               # Model loading
+│   ├── models.py               # Matched model bundle loading
+│   ├── build_serving_bundle.py  # Explicit artifact migration
 │   └── evaluate.py             # Reserved evaluation module
 ├── tests/                      # API, input and portability tests
 ├── docker/                     # Prototype deployment configuration

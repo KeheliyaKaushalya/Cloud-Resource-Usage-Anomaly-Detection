@@ -18,7 +18,7 @@ def test_missing_model_file(tmp_path):
 def test_missing_random_forest_bundle(tmp_path, bundle):
     path = tmp_path / "invalid.pkl"
     joblib.dump(bundle, path)
-    with pytest.raises(ValueError, match="Random Forest model not found"):
+    with pytest.raises(ValueError, match="Invalid serving bundle schema"):
         load_model(path)
 
 

@@ -11,7 +11,7 @@ from src.paths import DATA_DIR, OUTPUTS_DIR, PROJECT_ROOT
 def test_project_files_resolve_from_other_directory(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     assert (DATA_DIR / "cloud_dataset.csv").is_file()
-    assert (OUTPUTS_DIR / "model_results.pkl").is_file()
+    assert (OUTPUTS_DIR / "serving_bundle.pkl").is_file()
     assert (OUTPUTS_DIR / "preprocessed_data.pkl").is_file()
     from src.models import load_model
     from backend.api import load_artifacts
