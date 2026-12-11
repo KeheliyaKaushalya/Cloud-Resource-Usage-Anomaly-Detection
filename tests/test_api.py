@@ -35,8 +35,11 @@ def test_single_prediction(client, fake_model, metrics, cpu, label, probability,
     assert body["confidence"] == pytest.approx(confidence)
     datetime.fromisoformat(body["timestamp"])
     frame, = fake_model.inputs
-    assert frame.iloc[0]["CPU_Usage"] == pytest.approx(cpu)
-    assert frame.iloc[0]["hour"] == 10
+    from backend.api import preprocessor
+    from src.preprocess import SCALED
+    raw = dict(zip(SCALED, preprocessor["scaler"].inverse_transform(frame[SCALED])[0]))
+    assert raw["CPU_Usage"] == pytest.approx(cpu)
+    assert raw["hour"] == pytest.approx(10)
     expected = dict(sorted(zip(frame.columns, fake_model.feature_importances_),
                            key=lambda item: item[1], reverse=True)[:5])
     assert body["feature_importance"] == pytest.approx(expected)
@@ -64,7 +67,8 @@ def test_model_info(client, fake_model):
     assert body["model_type"] == "Random Forest"
     assert body["n_features"] == len(fake_model.feature_importances_)
     assert body["n_estimators"] == fake_model.n_estimators
-    # Do not assert the hardcoded performance figures as genuine metrics.
+    assert body["performance"] is None
+    assert body["evaluation_status"] == "validation_only"
 
 
 @pytest.mark.parametrize("endpoint", ["/predict", "/predict/batch"])
@@ -79,8 +83,6 @@ def test_model_failure_returns_server_error(client, fake_model, metrics, monkeyp
     assert isinstance(response.json()["detail"], str)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Known defect: batch predictions are returned in timestamp order, not request order")
 def test_batch_preserves_request_order(client, metrics):
     earlier = dict(metrics, CPU_Usage=45.2, timestamp="2026-04-27T10:25:00")
     response = client.post("/predict/batch", json={"metrics": [metrics, earlier]})

@@ -1,12 +1,9 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
-import joblib
-import os
-from src.paths import OUTPUTS_DIR
+from src.models import load_serving_bundle
 from src.preprocess import preprocess_data
 import pandas as pd
-import numpy as np
 from typing import List, Dict
 import logging
 from datetime import datetime
@@ -25,24 +22,8 @@ app.add_middleware(
 
 # Load trained model
 def load_artifacts():
-    results_path = OUTPUTS_DIR / "model_results.pkl"
-    preprocessed_path = OUTPUTS_DIR / "preprocessed_data.pkl"
-
-    if not os.path.exists(results_path):
-        raise FileNotFoundError(f"Missing model artifacts: {results_path}")
-    if not os.path.exists(preprocessed_path):
-        raise FileNotFoundError(f"Missing preprocessing artifacts: {preprocessed_path}")
-
-    with open(results_path, "rb") as f:
-        model_results = joblib.load(f)
-    with open(preprocessed_path, "rb") as f:
-        preprocessed_data = joblib.load(f)
-
-    model_bundle = model_results.get("Random Forest")
-    if not model_bundle or "model" not in model_bundle:
-        raise ValueError("Random Forest model is missing from outputs/model_results.pkl")
-
-    return model_bundle["model"], preprocessed_data
+    bundle = load_serving_bundle()
+    return bundle["models"]["Random Forest"], bundle["preprocessor"]
 
 
 model, preprocessor = load_artifacts()
@@ -72,7 +53,7 @@ class CloudMetrics(BaseModel):
     @field_validator("Workload_Type")
     @classmethod
     def validate_workload_type(cls, value):
-        allowed = {"Batch", "Interactive", "Streaming"}
+        allowed = set(preprocessor["encoder"].categories_[0])
         if value not in allowed:
             raise ValueError(f"must be one of {sorted(allowed)}")
         return value
@@ -107,7 +88,7 @@ async def predict(metrics: CloudMetrics):
         # Convert to DataFrame
         input_data = pd.DataFrame([metrics.model_dump()])
         
-        # Legacy serving preprocessing (not yet aligned with offline training)
+        # Apply the training-fitted serving transformations
         input_data = engineer_features(input_data)
         if FEATURE_ORDER:
             input_data = input_data[FEATURE_ORDER]
@@ -155,6 +136,8 @@ async def predict_batch(batch: BatchMetrics):
         if FEATURE_ORDER:
             input_data = input_data[FEATURE_ORDER]
         
+        # Restore request order after chronological feature calculation.
+        input_data = input_data.sort_index()
         # Make predictions
         predictions = model.predict(input_data)
         probabilities = model.predict_proba(input_data)
@@ -185,18 +168,15 @@ async def model_info():
         "model_type": "Random Forest",
         "n_features": len(model.feature_importances_),
         "n_estimators": model.n_estimators,
-        "trained_date": "2026-04-27",  # Replace with actual
-        "performance": {
-            "accuracy": 0.9998,
-            "auc_roc": 1.0000,
-            "precision": 1.0000,
-            "recall": 1.0000
-        }
+        "performance": None,  # Final test metrics are not available yet.
+        "evaluation_status": "validation_only",
+        "workload_types": preprocessor["encoder"].categories_[0].tolist(),
+        "unknown_user_code": -1,
     }
 
 def engineer_features(df):
-    """Compatibility entry point for the shared legacy inference adapter."""
-    return preprocess_data(df)
+    """Use the same fitted transformations as the offline training pipeline."""
+    return preprocess_data(df, preprocessor=preprocessor)
 
 if __name__ == "__main__":
     import uvicorn

@@ -1,4 +1,4 @@
-"""Leakage-safe offline preprocessing; not yet used by the serving API."""
+"""Leakage-safe training using the same fitted-transform functions as serving."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,10 +6,10 @@ import pandas as pd
 from imblearn.over_sampling import SMOTENC
 from sklearn.preprocessing import OrdinalEncoder, StandardScaler
 
-from src.feature_engineering import CATEGORICAL, FEATURES, NUMERIC, TRAINING_PROFILE, engineer_features
+from src.feature_engineering import CATEGORICAL, FEATURES, NUMERIC
+from src.preprocess import SCALED, prepare_features, transform_engineered
 
 TARGET = "Anomaly_Label"
-SCALED = [name for name in FEATURES if name not in CATEGORICAL]
 
 def split_by_time(raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Split complete timestamp groups, with no overlap between partitions."""
@@ -39,11 +39,7 @@ def split_by_time(raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
 
 def engineer_partition(partition: pd.DataFrame, medians: pd.Series) -> pd.DataFrame:
     """Use current and past readings of the same user within this partition."""
-    frame = partition.sort_values(["Timestamp", "User_ID"]).copy()
-    frame[NUMERIC] = frame[NUMERIC].astype(float).replace([np.inf, -np.inf], np.nan).fillna(medians)
-    for col in CATEGORICAL:
-        frame[col] = frame[col].fillna("__missing__").astype(str)
-    return engineer_features(frame, profile=TRAINING_PROFILE)
+    return prepare_features(partition, medians)
 
 
 def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42) -> dict:
@@ -59,10 +55,7 @@ def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42) -> dict:
     scaler = StandardScaler().fit(engineered["train"][SCALED])
     transformed = {}
     for name, frame in engineered.items():
-        features = pd.DataFrame(index=frame.index)
-        features[SCALED] = scaler.transform(frame[SCALED])
-        features[CATEGORICAL] = encoder.transform(frame[CATEGORICAL])
-        transformed[name] = features[FEATURES].reset_index(drop=True)
+        transformed[name] = transform_engineered(frame, encoder=encoder, scaler=scaler).reset_index(drop=True)
     labels = {name: frame[TARGET].reset_index(drop=True) for name, frame in partitions.items()}
     counts = labels["train"].value_counts()
     if len(counts) != 2 or counts.min() < 2:

@@ -1,17 +1,16 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import pickle
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import (confusion_matrix, ConfusionMatrixDisplay,
                               roc_curve, roc_auc_score, accuracy_score,
                               precision_score, recall_score, f1_score)
-import os, warnings
+import os
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
 from src.preprocess import dashboard_features
 from src.feature_engineering import CATEGORICAL
-warnings.filterwarnings('ignore')
+from src.models import load_serving_bundle
 
 # ── Page config ───────────────────────────────────────────────
 st.set_page_config(
@@ -32,116 +31,8 @@ def load_raw_data():
 
 @st.cache_resource
 def load_models():
-    """
-    Loads preprocessed_data.pkl from outputs/
-    Tries to also load model_results.pkl — if it doesn't exist yet,
-    re-trains models on the spot from preprocessed_data.pkl
-    """
-    pkl_path = OUTPUTS_DIR / 'preprocessed_data.pkl'
-    if not os.path.exists(pkl_path):
-        st.error("outputs/preprocessed_data.pkl not found. Run notebook 02 first.")
-        st.stop()
-
-    with open(pkl_path, 'rb') as f:
-        data = pickle.load(f)
-
-    # Support both dict-based and tuple/list-based saved formats
-    if isinstance(data, dict):
-        required = ['X_train', 'X_test', 'y_train', 'y_test', 'scaler']
-        missing = [k for k in required if k not in data]
-        if missing:
-            st.error(f"Invalid preprocessed_data.pkl format. Missing keys: {missing}")
-            st.stop()
-
-        X_train = data['X_train']
-        X_test = data['X_test']
-        y_train = data['y_train']
-        y_test = data['y_test']
-        scaler = data['scaler']
-        feature_names = data.get('feature_names')
-    elif isinstance(data, (list, tuple)):
-        if len(data) == 6:
-            X_train, X_test, y_train, y_test, scaler, feature_names = data
-        elif len(data) == 5:
-            X_train, X_test, y_train, y_test, scaler = data
-            feature_names = None
-        else:
-            st.error(f"Unexpected pickle format: {len(data)} items")
-            st.stop()
-    else:
-        st.error(f"Unsupported preprocessed_data.pkl type: {type(data).__name__}")
-        st.stop()
-
-    # Derive feature names if they are not explicitly saved
-    if feature_names is None:
-        if hasattr(X_train, 'columns'):
-            feature_names = list(X_train.columns)
-        elif hasattr(scaler, 'feature_names_in_'):
-            feature_names = list(scaler.feature_names_in_)
-
-    # Load encoders if they exist
-    encoders = {}
-    for enc_file in os.listdir(OUTPUTS_DIR):
-        if enc_file.startswith('encoder_') and enc_file.endswith('.pkl'):
-            col_name = enc_file.replace('encoder_','').replace('.pkl','')
-            with open(OUTPUTS_DIR / enc_file, 'rb') as f:
-                encoders[col_name] = pickle.load(f)
-
-    # Load or re-train model results
-    results_path = OUTPUTS_DIR / 'model_results.pkl'
-    if os.path.exists(results_path):
-        with open(results_path, 'rb') as f:
-            results = pickle.load(f)
-    else:
-        # Re-train if pkl not saved yet
-        results = retrain_models(X_train, X_test, y_train, y_test)
-        with open(results_path, 'wb') as f:
-            pickle.dump(results, f)
-
-    return X_train, X_test, y_train, y_test, scaler, feature_names, encoders, results
-
-def retrain_models(X_train, X_test, y_train, y_test):
-    """Fallback: re-train all 3 models if results pkl missing."""
-    from sklearn.ensemble import RandomForestClassifier, IsolationForest
-    from xgboost import XGBClassifier
-
-    results = {}
-
-    rf = RandomForestClassifier(n_estimators=200, max_depth=15,
-                                 random_state=42, n_jobs=-1)
-    rf.fit(X_train, y_train)
-    rf_preds = rf.predict(X_test)
-    rf_proba = rf.predict_proba(X_test)[:, 1]
-    results['Random Forest'] = {
-        'preds': rf_preds, 'proba': rf_proba,
-        'auc': roc_auc_score(y_test, rf_proba), 'model': rf
-    }
-
-    xgb = XGBClassifier(n_estimators=300, max_depth=6, learning_rate=0.05,
-                          eval_metric='logloss', random_state=42,
-                          n_jobs=-1, verbosity=0)
-    xgb.fit(X_train, y_train)
-    xgb_preds = xgb.predict(X_test)
-    xgb_proba = xgb.predict_proba(X_test)[:, 1]
-    results['XGBoost'] = {
-        'preds': xgb_preds, 'proba': xgb_proba,
-        'auc': roc_auc_score(y_test, xgb_proba), 'model': xgb
-    }
-
-    X_train_normal = X_train[y_train == 0]
-    iso = IsolationForest(n_estimators=200, contamination=0.1,
-                           random_state=42, n_jobs=-1)
-    iso.fit(X_train_normal)
-    iso_raw   = iso.predict(X_test)
-    iso_preds = np.where(iso_raw == -1, 1, 0)
-    iso_score = iso.decision_function(X_test)
-    iso_proba = 1 - (iso_score - iso_score.min()) / (iso_score.max() - iso_score.min() + 1e-9)
-    results['Isolation Forest'] = {
-        'preds': iso_preds, 'proba': iso_proba,
-        'auc': roc_auc_score(y_test, iso_proba), 'model': iso
-    }
-
-    return results
+    """Load a single matched model/preprocessing bundle; never retrain in the UI."""
+    return load_serving_bundle()
 
 
 def align_slider_value(min_val, max_val, default_val, step):
@@ -158,7 +49,7 @@ def align_slider_value(min_val, max_val, default_val, step):
 # SIDEBAR
 # ══════════════════════════════════════════════════════════════
 st.sidebar.title("☁️ Cloud Anomaly Detection")
-st.sidebar.markdown("**109 rows × 16 features**")
+st.sidebar.markdown("**14,400 rows × 8 columns**")
 st.sidebar.markdown("---")
 page = st.sidebar.radio("Navigate to:", [
     "📊 Project Overview",
@@ -170,7 +61,7 @@ page = st.sidebar.radio("Navigate to:", [
 
 # Show existing saved figures in sidebar
 st.sidebar.markdown("---")
-st.sidebar.markdown("**Saved Outputs**")
+st.sidebar.markdown("**Historical Saved Outputs**")
 fig_dir = OUTPUTS_DIR / 'figures'
 if os.path.exists(fig_dir):
     figs = [f for f in os.listdir(fig_dir) if f.endswith('.png')]
@@ -217,8 +108,8 @@ if page == "📊 Project Overview":
 
     st.subheader("Dataset")
     st.write("""
-    - **Source:** Kaggle — Cloud Resource Usage Dataset for Anomaly Detection  
-    - **Size:** 109 rows × 16 features  
+    - **Source:** Repository dataset (collection provenance not documented)
+    - **Size:** 14,400 rows × 8 columns
     - **Features:** CPU usage, memory, disk I/O, network traffic, User_ID, Workload_Type, and more  
     - **Target:** Binary anomaly label (0 = Normal, 1 = Anomaly)
     """)
@@ -230,14 +121,14 @@ if page == "📊 Project Overview":
     with col2:
         st.success("**⚡ XGBoost**\nGradient boosting. Supervised. Best-in-class for tabular data competitions.")
     with col3:
-        st.warning("**🔍 Isolation Forest**\nUnsupervised. Trained on normal data only. Realistic for real-world deployment.")
+        st.warning("**🔍 Isolation Forest**\nUnsupervised. Trained on original, unresampled training readings.")
 
     st.markdown("---")
     st.subheader("Project File Structure")
     st.code("""
 cloud_anomaly_detection/
 ├── data/
-│   └── cloud_dataset.csv            ← 109 × 16 raw data
+│   └── cloud_dataset.csv            ← 14,400 × 8 raw data
 ├── notebooks/
 │   ├── 01_eda.ipynb
 │   ├── 02_preprocessing.ipynb
@@ -247,11 +138,10 @@ cloud_anomaly_detection/
 │       ├── figures/                 ← EDA plots from notebooks
 │       └── results/                 ← FINAL_RESULTS.csv etc.
 ├── outputs/
-│   ├── preprocessed_data.pkl        ← X_train/test + scaler
-│   ├── model_results.pkl            ← All 3 trained models
-│   ├── encoder_User_ID.pkl
-│   ├── encoder_Workload_Type.pkl
-│   ├── figures/                     ← Model evaluation plots
+│   ├── serving_bundle.pkl           ← matched models + fitted transforms
+│   ├── preprocessed_data.pkl        ← historical artifact
+│   ├── model_results.pkl            ← historical artifact
+│   ├── figures/                     ← Historical model evaluation plots
 │   └── results/
 │       ├── model_summary.csv
 │       └── model_comparison_detailed.csv
@@ -321,7 +211,7 @@ elif page == "🔍 EDA":
 
         # ── Show existing saved figures ───────────────────────
         st.markdown("---")
-        st.subheader("Saved EDA Figures from Notebooks")
+        st.subheader("Historical Saved Figures")
 
         # Check both figure locations
         fig_dirs = [OUTPUTS_DIR / 'figures', NOTEBOOK_OUTPUTS_DIR / 'figures']
@@ -396,38 +286,13 @@ elif page == "⚙️ Preprocessing":
     st.title("Data Preprocessing Pipeline")
 
     steps = {
-        "1. Load Dataset": {
-            "what": "Loaded `data/cloud_dataset.csv` — 109 rows × 16 columns.",
-            "why":  "Single CSV — no merging required."
-        },
-        "2. Handle Missing Values": {
-            "what": "Checked all columns. Filled numeric nulls with column median.",
-            "why":  "Median is robust to outliers — better than mean for skewed cloud metrics."
-        },
-        "3. Remove Duplicates": {
-            "what": "Applied `drop_duplicates()` to remove identical rows.",
-            "why":  "Duplicates bias model training and inflate evaluation metrics."
-        },
-        "4. Encode Categorical Columns": {
-            "what": "Applied `LabelEncoder` to `User_ID` and `Workload_Type`. Saved encoders as `encoder_User_ID.pkl` and `encoder_Workload_Type.pkl`.",
-            "why":  "ML models require numeric input. Encoders saved so live prediction can match training encoding."
-        },
-        "5. Feature Engineering": {
-            "what": "Added: `cpu_mem_ratio` (CPU/Memory), `net_disk_ratio` (Network/Disk). Rolling mean/std if timestamp present. Hour and day features.",
-            "why":  "Ratios reveal resource contention — a high CPU:memory ratio may indicate an attack even if raw values look normal."
-        },
-        "6. Standardization": {
-            "what": "Applied `StandardScaler` → all features scaled to mean=0, std=1.",
-            "why":  "CPU (%) and network traffic (MB/s) are on very different scales — without scaling, large-valued features dominate."
-        },
-        "7. SMOTE Oversampling": {
-            "what": "Generated synthetic minority samples to balance classes to 50/50.",
-            "why":  "With only 109 rows and few anomalies, models would overfit to the majority class without balancing."
-        },
-        "8. Train/Test Split": {
-            "what": "80% training, 20% testing, stratified split.",
-            "why":  "Stratification ensures both splits have the same anomaly proportion."
-        }
+        "1. Chronological split": {"what": "70% training, 15% validation, 15% final test by timestamp.", "why": "Keep future readings out of training."},
+        "2. Imputation": {"what": "Use medians fitted on the training partition only.", "why": "Avoid leakage from held-out readings."},
+        "3. Feature engineering": {"what": "Five-reading rolling windows per user, temporal features and resource ratios.", "why": "Use current and earlier readings only."},
+        "4. Categorical encoding": {"what": "Training-fitted OrdinalEncoder; unseen categories use -1.", "why": "Stable category codes across requests."},
+        "5. Scaling": {"what": "StandardScaler fitted on numerical features only.", "why": "Do not scale categorical identifiers."},
+        "6. Training-only resampling": {"what": "SMOTENC balances supervised training data only.", "why": "Preserve held-out class distribution and discrete categories."},
+        "7. Serving": {"what": "The API and dashboard reuse the same saved transforms and models.", "why": "Avoid training-serving skew; history is request-local."},
     }
 
     for step, content in steps.items():
@@ -439,10 +304,7 @@ elif page == "⚙️ Preprocessing":
     st.markdown("---")
     st.subheader("Generated Output Files")
     output_files = {
-        'outputs/preprocessed_data.pkl':    'X_train, X_test, y_train, y_test, scaler, feature_names',
-        'outputs/encoder_User_ID.pkl':       'LabelEncoder for User_ID column',
-        'outputs/encoder_Workload_Type.pkl': 'LabelEncoder for Workload_Type column',
-        'outputs/model_results.pkl':         'All 3 trained model objects + predictions',
+        'outputs/serving_bundle.pkl': 'Matched models, fitted transformations and validation results',
     }
     for path, desc in output_files.items():
         exists = (PROJECT_ROOT / path).exists()
@@ -453,20 +315,26 @@ elif page == "⚙️ Preprocessing":
 # PAGE 4 — MODEL RESULTS
 # ══════════════════════════════════════════════════════════════
 elif page == "🤖 Model Results":
-    st.title("Model Performance Results")
+    st.title("Model Validation Results")
+    st.caption("Chronological validation partition only. Final test evaluation is reserved.")
 
     try:
-        X_train, X_test, y_train, y_test, scaler, feature_names, encoders, results = load_models()
+        bundle = load_models()
+        preprocessor = bundle["preprocessor"]
+        feature_names = preprocessor["feature_order"]
+        y_validation = bundle["y_validation"]
+        results = {name: {**res, "model": bundle["models"][name]}
+                   for name, res in bundle["validation_results"].items()}
 
         # Build summary table
         rows = []
         for name, res in results.items():
             rows.append({
                 'Model':     name,
-                'Accuracy':  round(accuracy_score (y_test, res['preds']), 4),
-                'Precision': round(precision_score(y_test, res['preds'], zero_division=0), 4),
-                'Recall':    round(recall_score   (y_test, res['preds']), 4),
-                'F1 Score':  round(f1_score        (y_test, res['preds']), 4),
+                'Accuracy':  round(accuracy_score (y_validation, res['preds']), 4),
+                'Precision': round(precision_score(y_validation, res['preds'], zero_division=0), 4),
+                'Recall':    round(recall_score   (y_validation, res['preds']), 4),
+                'F1 Score':  round(f1_score        (y_validation, res['preds']), 4),
                 'AUC-ROC':   round(res['auc'], 4)
             })
         summary = pd.DataFrame(rows).set_index('Model')
@@ -486,22 +354,6 @@ elif page == "🤖 Model Results":
 
         st.markdown("---")
 
-        # Show saved output figures first
-        saved_figs = {
-            'ROC Curves':          'outputs/figures/roc_curves.png',
-            'Confusion Matrices':  'outputs/figures/confusion_matrices.png',
-            'Model Comparison':    'outputs/figures/model_comparison.png',
-            'Feature Importance':  'outputs/figures/rf_feature_importance.png',
-        }
-        existing = {k: str(PROJECT_ROOT / v) for k, v in saved_figs.items() if (PROJECT_ROOT / v).exists()}
-
-        if existing:
-            st.subheader("Saved Evaluation Figures")
-            tabs = st.tabs(list(existing.keys()))
-            for tab, (name, path) in zip(tabs, existing.items()):
-                with tab:
-                    st.image(path, use_column_width=True)
-
         st.markdown("---")
         st.subheader("Live Evaluation Charts")
 
@@ -511,7 +363,7 @@ elif page == "🤖 Model Results":
             fig, ax = plt.subplots(figsize=(5, 4))
             colors = ['#2196F3','#FF5722','#4CAF50']
             for (name, res), color in zip(results.items(), colors):
-                fpr, tpr, _ = roc_curve(y_test, res['proba'])
+                fpr, tpr, _ = roc_curve(y_validation, res['proba'])
                 ax.plot(fpr, tpr, color=color, lw=2,
                         label=f"{name} (AUC={res['auc']:.3f})")
             ax.plot([0,1],[0,1],'k--', lw=1, label='Random baseline')
@@ -525,7 +377,7 @@ elif page == "🤖 Model Results":
         with col2:
             sel = st.selectbox("Confusion matrix for:", list(results.keys()))
             fig, ax = plt.subplots(figsize=(4, 4))
-            cm = confusion_matrix(y_test, results[sel]['preds'])
+            cm = confusion_matrix(y_validation, results[sel]['preds'])
             ConfusionMatrixDisplay(cm, display_labels=['Normal','Anomaly']).plot(
                 ax=ax, colorbar=False, cmap='Blues')
             ax.set_title(sel)
@@ -540,7 +392,7 @@ elif page == "🤖 Model Results":
             with st.expander(f"{name} — full report"):
                 from sklearn.metrics import classification_report
                 report = classification_report(
-                    y_test, res['preds'],
+                    y_validation, res['preds'],
                     target_names=['Normal','Anomaly'],
                     output_dict=True
                 )
@@ -561,24 +413,9 @@ elif page == "🤖 Model Results":
                 plt.tight_layout()
                 st.pyplot(fig)
 
-        # Also show saved results CSVs
-        result_csvs = [
-            'outputs/results/model_summary.csv',
-            'outputs/results/model_comparison_detailed.csv',
-            'notebooks/outputs/results/FINAL_RESULTS.csv',
-            'notebooks/outputs/results/FINAL_OFFICIAL_RESULTS.csv',
-        ]
-        existing_csvs = [PROJECT_ROOT / p for p in result_csvs if (PROJECT_ROOT / p).exists()]
-        if existing_csvs:
-            st.markdown("---")
-            st.subheader("Saved Results CSVs")
-            for path in existing_csvs:
-                with st.expander(f"📄 {os.path.basename(path)}"):
-                    st.dataframe(pd.read_csv(path), use_container_width=True)
-
     except Exception as e:
         st.error(f"Error loading models: {e}")
-        st.info("Make sure you've run notebooks 02 and 03 to generate the pkl files in outputs/")
+        st.info("Restore the trusted serving bundle or run python -m src.build_serving_bundle.")
 
 # ══════════════════════════════════════════════════════════════
 # PAGE 5 — LIVE PREDICTION
@@ -588,7 +425,9 @@ elif page == "🎯 Live Prediction":
     st.write("Adjust the sliders to simulate cloud resource readings and get instant predictions.")
 
     try:
-        X_train, X_test, y_train, y_test, scaler, feature_names, encoders, results = load_models()
+        bundle = load_models()
+        preprocessor = bundle["preprocessor"]
+        results = {name: {"model": model} for name, model in bundle["models"].items()}
         df_sample = load_raw_data()
 
         # Auto-detect numeric feature ranges from actual data
@@ -643,7 +482,7 @@ elif page == "🎯 Live Prediction":
             st.subheader("Categorical Features")
             cat_col1, cat_col2 = st.columns(2)
             for i, col in enumerate(cat_cols):
-                options = df_sample[col].dropna().unique().tolist()
+                options = preprocessor['encoder'].categories_[CATEGORICAL.index(col)].tolist()
                 target  = cat_col1 if i % 2 == 0 else cat_col2
                 chosen  = target.selectbox(f"{col}", options, key=f"cat_{col}")
                 user_inputs[col] = chosen
@@ -652,12 +491,11 @@ elif page == "🎯 Live Prediction":
         timestamps = df_sample['Timestamp'].dropna().unique().tolist()
         user_inputs['Timestamp'] = st.selectbox("Timestamp", timestamps)
         st.caption("Single-reading simulation: rolling means use this reading; rolling standard deviation is zero. No historical readings are supplied.")
-        st.warning("Legacy models: experimental predictions only. Training/serving alignment and artifact compatibility are not yet validated.")
+        st.warning("Experimental predictions only. Matching training transformations does not establish production accuracy.")
         st.markdown("---")
 
         if st.button("🔍 Predict Anomaly", type="primary", use_container_width=True):
-            X_scaled = dashboard_features(pd.DataFrame([user_inputs]), encoders=encoders,
-                                          scaler=scaler, feature_names=feature_names)
+            X_scaled = dashboard_features(pd.DataFrame([user_inputs]), preprocessor=preprocessor)
 
             # Predictions
             st.subheader("Prediction Results")
@@ -703,4 +541,4 @@ elif page == "🎯 Live Prediction":
 
     except Exception as e:
         st.error(f"Error in live prediction: {e}")
-        st.info("Ensure outputs/preprocessed_data.pkl exists by running notebook 02.")
+        st.info("Restore the trusted serving bundle or run python -m src.build_serving_bundle.")

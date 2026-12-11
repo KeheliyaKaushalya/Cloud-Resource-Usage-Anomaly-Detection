@@ -13,8 +13,8 @@ def metrics():
         "Memory_Usage": 70.2,
         "Disk_IO": 150.3,
         "Network_IO": 90.1,
-        "Workload_Type": "Batch",
-        "User_ID": "user_001",
+        "Workload_Type": "Web_Service",
+        "User_ID": "user_1",
         "timestamp": "2026-04-27T10:30:00",
     }
 
@@ -26,17 +26,18 @@ class DeterministicModel:
     feature_importances_ /= feature_importances_.sum()
     n_estimators = 10
 
-    def __init__(self):
+    def __init__(self, scaler):
         self.inputs = []
+        self.cpu_threshold = (80 - scaler.mean_[0]) / scaler.scale_[0]
 
     def predict(self, frame):
         assert list(frame.columns) == FEATURE_ORDER
         self.inputs.append(frame.copy())
-        return (frame["CPU_Usage"].to_numpy() >= 80).astype(int)
+        return (frame["CPU_Usage"].to_numpy() >= self.cpu_threshold).astype(int)
 
     def predict_proba(self, frame):
         assert list(frame.columns) == FEATURE_ORDER
-        anomaly = np.where(frame["CPU_Usage"].to_numpy() >= 80, 0.9, 0.2)
+        anomaly = np.where(frame["CPU_Usage"].to_numpy() >= self.cpu_threshold, 0.9, 0.2)
         return np.column_stack((1 - anomaly, anomaly))
 
 
@@ -44,7 +45,7 @@ class DeterministicModel:
 def fake_model(monkeypatch):
     from backend import api
 
-    model = DeterministicModel()
+    model = DeterministicModel(api.preprocessor["scaler"])
     monkeypatch.setattr(api, "model", model)
     monkeypatch.setattr(api, "FEATURE_ORDER", FEATURE_ORDER.copy())
     return model
