@@ -4,6 +4,7 @@ from pydantic import BaseModel, field_validator
 import joblib
 import os
 from src.paths import OUTPUTS_DIR
+from src.preprocess import preprocess_data
 import pandas as pd
 import numpy as np
 from typing import List, Dict
@@ -106,7 +107,7 @@ async def predict(metrics: CloudMetrics):
         # Convert to DataFrame
         input_data = pd.DataFrame([metrics.model_dump()])
         
-        # Feature engineering (same as training)
+        # Legacy serving preprocessing (not yet aligned with offline training)
         input_data = engineer_features(input_data)
         if FEATURE_ORDER:
             input_data = input_data[FEATURE_ORDER]
@@ -194,36 +195,8 @@ async def model_info():
     }
 
 def engineer_features(df):
-    """Apply same feature engineering as training"""
-    # Time-based features
-    df['timestamp'] = pd.to_datetime(df['timestamp'])
-    df['hour'] = df['timestamp'].dt.hour
-    df['day_of_week'] = df['timestamp'].dt.dayofweek
-    
-    # Rolling statistics
-    df = df.sort_values('timestamp')
-    df['cpu_rolling_mean'] = df['CPU_Usage'].rolling(window=3, min_periods=1).mean()
-    df['cpu_rolling_std'] = df['CPU_Usage'].rolling(window=3, min_periods=1).std().fillna(0)
-    df['mem_rolling_mean'] = df['Memory_Usage'].rolling(window=3, min_periods=1).mean()
-    
-    # Ratio features
-    df['cpu_mem_ratio'] = df['CPU_Usage'] / (df['Memory_Usage'] + 1e-6)
-    df['net_disk_ratio'] = df['Network_IO'] / (df['Disk_IO'] + 1e-6)
-    
-    # Encode categorical
-    workload_map = {'Batch': 0, 'Interactive': 1, 'Streaming': 2}
-    df['Workload_Type'] = df['Workload_Type'].map(workload_map)
-    df['Workload_Type'] = df['Workload_Type'].fillna(-1).astype(int)
-    
-    # Label encode User_ID
-    from sklearn.preprocessing import LabelEncoder
-    le = LabelEncoder()
-    df['User_ID'] = le.fit_transform(df['User_ID'])
-    
-    # Drop timestamp
-    df = df.drop('timestamp', axis=1)
-    
-    return df
+    """Compatibility entry point for the shared legacy inference adapter."""
+    return preprocess_data(df)
 
 if __name__ == "__main__":
     import uvicorn

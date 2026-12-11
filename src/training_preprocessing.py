@@ -6,15 +6,10 @@ import pandas as pd
 from imblearn.over_sampling import SMOTENC
 from sklearn.preprocessing import OrdinalEncoder, StandardScaler
 
-NUMERIC = ["CPU_Usage", "Memory_Usage", "Disk_IO", "Network_IO"]
-CATEGORICAL = ["Workload_Type", "User_ID"]
-TARGET = "Anomaly_Label"
-FEATURES = NUMERIC + CATEGORICAL + [
-    "cpu_rolling_mean", "cpu_rolling_std", "mem_rolling_mean", "hour",
-    "day_of_week", "cpu_mem_ratio", "net_disk_ratio",
-]
-SCALED = [name for name in FEATURES if name not in CATEGORICAL]
+from src.feature_engineering import CATEGORICAL, FEATURES, NUMERIC, TRAINING_PROFILE, engineer_features
 
+TARGET = "Anomaly_Label"
+SCALED = [name for name in FEATURES if name not in CATEGORICAL]
 
 def split_by_time(raw: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Split complete timestamp groups, with no overlap between partitions."""
@@ -48,15 +43,7 @@ def engineer_partition(partition: pd.DataFrame, medians: pd.Series) -> pd.DataFr
     frame[NUMERIC] = frame[NUMERIC].astype(float).replace([np.inf, -np.inf], np.nan).fillna(medians)
     for col in CATEGORICAL:
         frame[col] = frame[col].fillna("__missing__").astype(str)
-    grouped = frame.groupby("User_ID", sort=False)
-    frame["cpu_rolling_mean"] = grouped["CPU_Usage"].transform(lambda s: s.rolling(5, min_periods=1).mean())
-    frame["cpu_rolling_std"] = grouped["CPU_Usage"].transform(lambda s: s.rolling(5, min_periods=1).std().fillna(0))
-    frame["mem_rolling_mean"] = grouped["Memory_Usage"].transform(lambda s: s.rolling(5, min_periods=1).mean())
-    frame["hour"] = frame.Timestamp.dt.hour
-    frame["day_of_week"] = frame.Timestamp.dt.dayofweek
-    frame["cpu_mem_ratio"] = frame.CPU_Usage / (frame.Memory_Usage + 1e-5)
-    frame["net_disk_ratio"] = frame.Network_IO / (frame.Disk_IO + 1e-5)
-    return frame[FEATURES]
+    return engineer_features(frame, profile=TRAINING_PROFILE)
 
 
 def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42) -> dict:

@@ -1,57 +1,47 @@
+"""Adapters for legacy serving artifacts; shared feature calculations live elsewhere."""
 from __future__ import annotations
 
 import pandas as pd
 
+from src.feature_engineering import (
+    CATEGORICAL, FEATURES, NUMERIC, LEGACY_API_PROFILE, LEGACY_MODEL_PROFILE,
+    engineer_features,
+)
 
-REQUIRED_COLUMNS = [
-	"CPU_Usage",
-	"Memory_Usage",
-	"Disk_IO",
-	"Network_IO",
-	"Workload_Type",
-	"User_ID",
-	"timestamp",
-]
-
-FEATURE_ORDER = [
-	"CPU_Usage",
-	"Memory_Usage",
-	"Disk_IO",
-	"Network_IO",
-	"Workload_Type",
-	"User_ID",
-	"cpu_rolling_mean",
-	"cpu_rolling_std",
-	"mem_rolling_mean",
-	"hour",
-	"day_of_week",
-	"cpu_mem_ratio",
-	"net_disk_ratio",
-]
+REQUIRED_COLUMNS = NUMERIC + CATEGORICAL + ["timestamp"]
+FEATURE_ORDER = FEATURES.copy()
 
 
 def preprocess_data(df: pd.DataFrame) -> pd.DataFrame:
-	"""Validate and transform input data for inference."""
-	missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
-	if missing:
-		raise KeyError(f"Missing required columns: {missing}")
+    """Preserve the legacy API's input schema and encoding for now."""
+    missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        raise KeyError(f"Missing required columns: {missing}")
+    processed = engineer_features(df, profile=LEGACY_API_PROFILE)
+    workload_map = {"Batch": 0, "Interactive": 1, "Streaming": 2}
+    processed["Workload_Type"] = processed["Workload_Type"].map(workload_map).fillna(-1).astype(int)
+    processed["User_ID"] = processed["User_ID"].astype("category").cat.codes
+    return processed
 
-	processed = df.copy()
-	processed["timestamp"] = pd.to_datetime(processed["timestamp"])
-	processed["hour"] = processed["timestamp"].dt.hour
-	processed["day_of_week"] = processed["timestamp"].dt.dayofweek
-	processed = processed.sort_values("timestamp")
 
-	processed["cpu_rolling_mean"] = processed["CPU_Usage"].rolling(window=3, min_periods=1).mean()
-	processed["cpu_rolling_std"] = processed["CPU_Usage"].rolling(window=3, min_periods=1).std().fillna(0)
-	processed["mem_rolling_mean"] = processed["Memory_Usage"].rolling(window=3, min_periods=1).mean()
-	processed["cpu_mem_ratio"] = processed["CPU_Usage"] / (processed["Memory_Usage"] + 1e-6)
-	processed["net_disk_ratio"] = processed["Network_IO"] / (processed["Disk_IO"] + 1e-6)
+def dashboard_features(reading: pd.DataFrame, *, encoders, scaler, feature_names=None) -> pd.DataFrame:
+    """Prepare a single reading for the legacy dashboard models.
 
-	workload_map = {"Batch": 0, "Interactive": 1, "Streaming": 2}
-	processed["Workload_Type"] = processed["Workload_Type"].map(workload_map).fillna(-1).astype(int)
-
-	processed["User_ID"] = processed["User_ID"].astype("category").cat.codes
-	processed = processed.drop(columns=["timestamp"])
-	processed = processed[FEATURE_ORDER]
-	return processed
+    Use the original model's feature formula and saved encoders/scaler. A lone
+    reading has no history: its rolling means equal its readings and std is zero.
+    Never invent missing features or silently encode unknown categories as zero.
+    """
+    if len(reading) != 1:
+        raise ValueError("Dashboard prediction requires exactly one reading")
+    frame = engineer_features(reading, profile=LEGACY_MODEL_PROFILE)
+    for column in CATEGORICAL:
+        if column not in encoders:
+            raise ValueError(f"Missing saved encoder: {column}")
+        frame[column] = encoders[column].transform(frame[column].astype(str))
+    order = list(feature_names) if feature_names is not None else list(
+        getattr(scaler, "feature_names_in_", FEATURES))
+    if len(order) != len(FEATURES) or set(order) != set(FEATURES):
+        raise ValueError("Saved feature schema does not match the legacy feature contract")
+    if hasattr(scaler, "feature_names_in_") and list(scaler.feature_names_in_) != order:
+        raise ValueError("Saved scaler and feature order disagree")
+    return pd.DataFrame(scaler.transform(frame[order]), columns=order, index=frame.index)
