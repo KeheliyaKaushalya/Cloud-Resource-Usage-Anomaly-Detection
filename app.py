@@ -3,9 +3,8 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-from sklearn.metrics import (confusion_matrix, ConfusionMatrixDisplay,
-                              roc_curve, roc_auc_score, accuracy_score,
-                              precision_score, recall_score, f1_score)
+from sklearn.metrics import ConfusionMatrixDisplay
+from src.evaluate import evaluate_bundle, metrics_table
 import os
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
 from src.preprocess import dashboard_features
@@ -322,81 +321,63 @@ elif page == "🤖 Model Results":
         bundle = load_models()
         preprocessor = bundle["preprocessor"]
         feature_names = preprocessor["feature_order"]
-        y_validation = bundle["y_validation"]
+        report = evaluate_bundle(bundle)
         results = {name: {**res, "model": bundle["models"][name]}
-                   for name, res in bundle["validation_results"].items()}
-
-        # Build summary table
-        rows = []
-        for name, res in results.items():
-            rows.append({
-                'Model':     name,
-                'Accuracy':  round(accuracy_score (y_validation, res['preds']), 4),
-                'Precision': round(precision_score(y_validation, res['preds'], zero_division=0), 4),
-                'Recall':    round(recall_score   (y_validation, res['preds']), 4),
-                'F1 Score':  round(f1_score        (y_validation, res['preds']), 4),
-                'AUC-ROC':   round(res['auc'], 4)
-            })
-        summary = pd.DataFrame(rows).set_index('Model')
-
+                   for name, res in report["models"].items()}
+        summary = metrics_table(report)
         st.subheader("Summary Metrics Table")
-        st.dataframe(
-            summary.style.highlight_max(color='#c6f4d6', axis=0)
-                         .highlight_min(color='#ffd6d6', axis=0),
-            use_container_width=True
-        )
-        st.caption("🟢 Green = best per column   🔴 Red = lowest per column")
-
-        # Download results
-        csv = summary.to_csv()
-        st.download_button("⬇️ Download results as CSV", csv,
-                           "model_results.csv", "text/csv")
-
+        st.caption(f"{report['rows']:,} validation readings; {report['anomaly_count']:,} anomalies. "
+                   "Metrics use each model's default decision rule; no threshold tuning yet.")
+        st.dataframe(summary.round(4), use_container_width=True)
+        st.caption("Higher is better for accuracy, balanced accuracy, precision, recall, F1, "
+                   "specificity, ROC-AUC, PR-AUC and average precision. Lower is better for error rates. "
+                   "PR-AUC is trapezoidal area; average precision uses recall-weighted precision.")
+        st.download_button("⬇️ Download validation metrics as CSV", summary.to_csv(),
+                           "validation_metrics.csv", "text/csv")
         st.markdown("---")
-
-        st.markdown("---")
-        st.subheader("Live Evaluation Charts")
-
+        st.subheader("Validation Curves")
         col1, col2 = st.columns(2)
+        colors = ['#2196F3', '#FF5722', '#4CAF50']
         with col1:
-            st.write("**ROC Curves**")
             fig, ax = plt.subplots(figsize=(5, 4))
-            colors = ['#2196F3','#FF5722','#4CAF50']
             for (name, res), color in zip(results.items(), colors):
-                fpr, tpr, _ = roc_curve(y_validation, res['proba'])
-                ax.plot(fpr, tpr, color=color, lw=2,
-                        label=f"{name} (AUC={res['auc']:.3f})")
-            ax.plot([0,1],[0,1],'k--', lw=1, label='Random baseline')
-            ax.set_xlabel('False Positive Rate')
-            ax.set_ylabel('True Positive Rate')
+                curve = res['roc_curve']
+                ax.plot(curve['fpr'], curve['tpr'], color=color, lw=2,
+                        label=f"{name} (AUC={res['metrics']['roc_auc']:.3f})")
+            ax.plot([0, 1], [0, 1], 'k--', lw=1, label='Random baseline')
+            ax.set(xlabel='False positive rate', ylabel='True positive rate', title='ROC curves')
             ax.legend(fontsize=8)
-            ax.set_title('ROC Curves')
-            plt.tight_layout()
+            fig.tight_layout()
             st.pyplot(fig)
-
+            plt.close(fig)
         with col2:
-            sel = st.selectbox("Confusion matrix for:", list(results.keys()))
-            fig, ax = plt.subplots(figsize=(4, 4))
-            cm = confusion_matrix(y_validation, results[sel]['preds'])
-            ConfusionMatrixDisplay(cm, display_labels=['Normal','Anomaly']).plot(
-                ax=ax, colorbar=False, cmap='Blues')
-            ax.set_title(sel)
-            plt.tight_layout()
+            fig, ax = plt.subplots(figsize=(5, 4))
+            for (name, res), color in zip(results.items(), colors):
+                curve = res['pr_curve']
+                ax.plot(curve['recall'], curve['precision'], color=color, lw=2,
+                        label=f"{name} (AP={res['metrics']['average_precision']:.3f})")
+            ax.axhline(report['anomaly_prevalence'], color='black', linestyle='--', lw=1,
+                       label='Anomaly prevalence')
+            ax.set(xlabel='Recall', ylabel='Precision', title='Precision–recall curves')
+            ax.legend(fontsize=8)
+            fig.tight_layout()
             st.pyplot(fig)
+            plt.close(fig)
 
-        st.markdown("---")
+        st.subheader("Confusion Matrix")
+        sel = st.selectbox("Confusion matrix for:", list(results.keys()))
+        fig, ax = plt.subplots(figsize=(4, 4))
+        ConfusionMatrixDisplay(np.asarray(results[sel]['confusion_matrix']),
+                               display_labels=['Normal', 'Anomaly']).plot(ax=ax, colorbar=False, cmap='Blues')
+        ax.set_title(sel)
+        fig.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
 
-        # Per-model detail
         st.subheader("Detailed Classification Reports")
         for name, res in results.items():
             with st.expander(f"{name} — full report"):
-                from sklearn.metrics import classification_report
-                report = classification_report(
-                    y_validation, res['preds'],
-                    target_names=['Normal','Anomaly'],
-                    output_dict=True
-                )
-                st.dataframe(pd.DataFrame(report).T.round(3), use_container_width=True)
+                st.dataframe(pd.DataFrame(res['classification_report']).T.round(3), use_container_width=True)
 
         # Feature importance
         if 'Random Forest' in results:

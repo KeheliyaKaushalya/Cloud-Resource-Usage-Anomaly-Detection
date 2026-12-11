@@ -65,11 +65,11 @@ The class distribution is imbalanced. Accuracy alone is therefore insufficient t
 | [`01_eda.ipynb`](notebooks/01_eda.ipynb) | Explore the dataset and visualize resource usage and anomalies |
 | [`02_preprocessing.ipynb`](notebooks/02_preprocessing.ipynb) | Split chronologically; fit training-only transforms and apply SMOTENC to training data only |
 | [`03_models.ipynb`](notebooks/03_models.ipynb) | Train and compare Random Forest, XGBoost and Isolation Forest on validation data |
-| [`04_evaluation.ipynb`](notebooks/04_evaluation.ipynb) | Legacy evaluation (hardcoded metrics; do not use for new experiments) |
+| [`04_evaluation.ipynb`](notebooks/04_evaluation.ipynb) | Recompute genuine validation metrics, curves and classification reports for the serving bundle |
 
 Random Forest and XGBoost use labeled examples to classify readings. Isolation Forest detects unusual observations through an unsupervised isolation-based approach.
 
-### Existing model results
+### Historical model results
 
 The following are historical values stored in [`outputs/model_comparison.csv`](outputs/model_comparison.csv), not independently validated performance estimates.
 
@@ -79,7 +79,7 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | XGBoost | 99.96% | 1.0000 |
 | Isolation Forest | 41.23% | 0.1101 |
 
-**Evaluation caveat:** the historical results above came from a leakage-prone workflow and are not the current serving metrics. The new serving bundle is trained using chronological partitions and training-only imputation, encoding, scaling and SMOTENC. The dashboard displays actual validation results from this bundle. The final test partition remains reserved for the frozen model and threshold. Neither validation results nor preprocessing parity establish real-world model accuracy.
+**Evaluation caveat:** the historical results above came from a leakage-prone workflow and are not the current serving metrics. The new serving bundle is trained using chronological partitions and training-only imputation, encoding, scaling and SMOTENC. The dashboard and API calculate actual validation metrics from this bundle. The final test partition remains reserved for the frozen model and threshold. Neither validation results nor preprocessing parity establish real-world model accuracy.
 
 ## Technology stack
 
@@ -172,7 +172,7 @@ Open <http://localhost:8501>.
 | Project Overview | Project objectives, dataset and model overview |
 | EDA | Dataset preview, distributions, correlations and feature exploration |
 | Preprocessing | Existing transformation workflow and saved outputs |
-| Model Results | Metrics, confusion matrices, ROC curves and results export |
+| Model Results | Validation metrics, confusion matrices, ROC and precision–recall curves, CSV export |
 | Live Prediction | Simulate input readings and compare predictions from the three models |
 
 Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Choose a dataset timestamp for the simulated reading. The shared feature adapter computes ratios, hour, day of week and single-reading rolling statistics, then uses the same training-fitted encoder and numerical scaler as the API. No preceding readings are available, so rolling means equal the current values and rolling standard deviation is zero. The models are experimental and not validated for operational decisions.
@@ -191,7 +191,7 @@ Open the interactive API documentation at <http://localhost:8000/docs> or the he
 | --- | --- | --- |
 | GET | `/` | Service information |
 | GET | `/health` | Basic service health response |
-| GET | `/model/info` | Model information and fitted workload categories (final test metrics pending) |
+| GET | `/model/info` | Model information, fitted workload categories and labeled validation metrics (final test metrics pending) |
 | POST | `/predict` | Single Random Forest prediction |
 | POST | `/predict/batch` | Batch Random Forest predictions |
 
@@ -209,7 +209,7 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 }
 ```
 
-For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports final performance as pending.
+For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves final `performance` as `null`.
 
 ### Optional database initialization
 
@@ -241,7 +241,19 @@ python -m pip install -r requirements-dev.txt
 python -m jupyter notebook
 ```
 
-Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). Notebook runs do not replace the serving bundle; use the explicit build command above. Do not run `04_evaluation.ipynb` for this experiment: it still reads legacy artifacts and contains hardcoded metrics. The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
+Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). Notebook runs do not replace the serving bundle; use the explicit build command above. Run `04_evaluation.ipynb` to evaluate the current serving bundle (not the independent experimental notebook artifacts). The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
+
+## Reproducible validation evaluation
+
+```bash
+python -m src.evaluate
+```
+
+This command verifies the dataset fingerprint, applies the saved fitted transformations to the chronological validation partition, and recomputes predictions without fitting models or selecting thresholds. It writes `validation_metrics.csv` and `validation_report.json` under the ignored `outputs/leakage_free/evaluation/` directory. The JSON contains per-class classification reports, confusion matrices, ROC and precision–recall curve coordinates and provenance (dataset fingerprint, validation split, library versions, default model decision rules). The dashboard and `/model/info` use the same metric functions on the saved validation predictions.
+
+Accuracy, balanced accuracy, precision, recall, F1, specificity, false positive and false negative rates, ROC-AUC, trapezoidal PR-AUC and average precision are calculated directly from labels and predictions or continuous anomaly scores. PR-AUC and average precision are distinct summaries. The Isolation Forest score is the negative decision function (higher is more anomalous), not a calibrated probability. Confusion matrix order is normal then anomaly. Undefined positive-class precision/F1 from no predicted positives are zero; evaluation with only one actual class is rejected. Validation prevalence is the precision–recall reference baseline.
+
+The evaluation uses the models' existing default decisions. Do not use these metrics as final test performance; model selection, Isolation Forest improvements and threshold optimization are still pending. The dataset covers a single day and validation uses a supplied sequence of readings, whereas a single API request without history may behave differently.
 
 ## Shared feature engineering
 
@@ -277,7 +289,7 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   ├── training_preprocessing.py # Leakage-safe offline preprocessing
 │   ├── models.py               # Matched model bundle loading
 │   ├── build_serving_bundle.py  # Explicit artifact migration
-│   └── evaluate.py             # Reserved evaluation module
+│   └── evaluate.py             # Validation metrics and report export
 ├── tests/                      # API, input and portability tests
 ├── docker/                     # Prototype deployment configuration
 ├── report/                     # Project report
