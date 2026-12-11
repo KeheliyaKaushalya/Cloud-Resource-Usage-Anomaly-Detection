@@ -11,7 +11,7 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends build-essential gcc \
 	&& rm -rf /var/lib/apt/lists/*
 
-COPY docker/requirements.txt ./requirements.txt
+COPY requirements.txt ./requirements.txt
 RUN python -m pip install --upgrade pip \
 	&& python -m pip install --target /install -r requirements.txt
 
