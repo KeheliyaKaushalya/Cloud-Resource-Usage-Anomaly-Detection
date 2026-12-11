@@ -67,7 +67,7 @@ The class distribution is imbalanced. Accuracy alone is therefore insufficient t
 | [`03_models.ipynb`](notebooks/03_models.ipynb) | Train and compare Random Forest, XGBoost and Isolation Forest on validation data |
 | [`04_evaluation.ipynb`](notebooks/04_evaluation.ipynb) | Recompute genuine validation metrics, curves and classification reports for the serving bundle |
 
-Random Forest and XGBoost use labeled examples to classify readings. Isolation Forest detects unusual observations through an unsupervised isolation-based approach.
+Random Forest and XGBoost use labeled examples to classify readings. Isolation Forest detects unusual observations by fitting an unsupervised estimator on known-normal training observations (label-assisted novelty detection).
 
 ### Historical model results
 
@@ -253,7 +253,32 @@ This command verifies the dataset fingerprint, applies the saved fitted transfor
 
 Accuracy, balanced accuracy, precision, recall, F1, specificity, false positive and false negative rates, ROC-AUC, trapezoidal PR-AUC and average precision are calculated directly from labels and predictions or continuous anomaly scores. PR-AUC and average precision are distinct summaries. The Isolation Forest score is the negative decision function (higher is more anomalous), not a calibrated probability. Confusion matrix order is normal then anomaly. Undefined positive-class precision/F1 from no predicted positives are zero; evaluation with only one actual class is rejected. Validation prevalence is the precision–recall reference baseline.
 
-The evaluation uses the models' existing default decisions. Do not use these metrics as final test performance; model selection, Isolation Forest improvements and threshold optimization are still pending. The dataset covers a single day and validation uses a supplied sequence of readings, whereas a single API request without history may behave differently.
+The evaluation uses the models' existing default decisions. Do not use these metrics as final test performance; model selection and threshold optimization are still pending. The dataset covers a single day and validation uses a supplied sequence of readings, whereas a single API request without history may behave differently.
+
+## Validation benchmarks and Isolation Forest
+
+```bash
+python -m src.benchmark_models
+```
+
+This optional experiment verifies the dataset fingerprint and compares eight approaches on the same chronological validation partition. It writes `validation_benchmarks.csv` and `validation_benchmarks.json` to the ignored `outputs/leakage_free/benchmarks/` directory. It does not replace the serving artifact, fit on validation data, or transform or score final test rows. All newly fitted models use original training rows; the saved supervised models are the SMOTENC comparators. The logistic baseline uses balanced class weights and one-hot encoding for the two categorical features, fitted on training only. Class-weighted tree alternatives use the same model hyperparameters as the SMOTENC variants, without resampling.
+
+The Isolation Forest comparison holds the number of trees (200), seed (42) and contamination (0.1) constant. The new serving model fits only the 9,176 known-normal training rows, instead of all 10,080 original training rows. Features are computed before filtering so historical rolling context remains intact. Labels select the normal reference population, so this is novelty detection rather than a completely label-free experiment. Preprocessing statistics are still fitted on the entire original training partition. Neither variant uses synthetic observations. The default decision boundary is not optimized in this step.
+
+Measured validation results (2,160 readings, 180 anomalies):
+
+| Approach | Precision | Recall | F1 | ROC-AUC | Average precision | False positives | False negatives |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority baseline | 0.0000 | 0.0000 | 0.0000 | 0.5000 | 0.0833 | 0 | 180 |
+| Logistic regression (balanced) | 0.8867 | 1.0000 | 0.9399 | 0.9999 | 0.9987 | 23 | 0 |
+| Isolation Forest (all rows) | 0.2757 | 0.5222 | 0.3608 | 0.8732 | 0.2801 | 247 | 86 |
+| Isolation Forest (normal only) | 0.3681 | 1.0000 | 0.5381 | 0.9831 | 0.7710 | 309 | 0 |
+| Random Forest (SMOTENC) | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 0 | 0 |
+| Random Forest (weighted) | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 0 | 0 |
+| XGBoost (SMOTENC) | 1.0000 | 0.9944 | 0.9972 | 1.0000 | 0.9999 | 0 | 1 |
+| XGBoost (weighted) | 0.9945 | 1.0000 | 0.9972 | 1.0000 | 0.9999 | 1 | 0 |
+
+The normal-only model is selected for serving based on higher validation average precision, but produces more false alerts at the default boundary. Threshold selection remains a separate step. A majority predictor reaches 91.67% accuracy while missing every anomaly. Its constant ranking gives average precision equal to anomaly prevalence; trapezoidal PR-AUC can be misleading for tied scores. Logistic regression is already highly competitive and class weighting matches or nearly matches the resampled supervised alternatives. These results do not establish superiority on new days or users. The two supervised serving models are unchanged in training strategy and the final test set is reserved for independent evaluation after decisions are frozen.
 
 ## Shared feature engineering
 
