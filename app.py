@@ -120,7 +120,7 @@ if page == "📊 Project Overview":
     with col2:
         st.success("**⚡ XGBoost**\nGradient boosting. Supervised. Best-in-class for tabular data competitions.")
     with col3:
-        st.warning("**🔍 Isolation Forest**\nUnsupervised. Trained on original, unresampled training readings.")
+        st.warning("**🔍 Isolation Forest**\nNovelty detection. Fitted on known-normal, unresampled training readings.")
 
     st.markdown("---")
     st.subheader("Project File Structure")
@@ -326,6 +326,7 @@ elif page == "🤖 Model Results":
                    for name, res in report["models"].items()}
         summary = metrics_table(report)
         st.subheader("Summary Metrics Table")
+        st.caption("Isolation Forest is fitted on known-normal training rows. Run python -m src.benchmark_models for validation comparisons with simple baselines and class-weighted models.")
         st.caption(f"{report['rows']:,} validation readings; {report['anomaly_count']:,} anomalies. "
                    "Metrics use each model's default decision rule; no threshold tuning yet.")
         st.dataframe(summary.round(4), use_container_width=True)
@@ -488,8 +489,8 @@ elif page == "🎯 Live Prediction":
                 if name == 'Isolation Forest':
                     raw_pred  = model.predict(X_scaled)
                     pred      = 1 if raw_pred[0] == -1 else 0
-                    score_val = model.decision_function(X_scaled)[0]
-                    conf_str  = f"Decision score: `{score_val:.4f}`"
+                    score_val = -model.decision_function(X_scaled)[0]
+                    conf_str  = f"Anomaly score (higher = more unusual): `{score_val:.4f}`"
                     proba_display = None
                 else:
                     pred          = model.predict(X_scaled)[0]

@@ -1,6 +1,7 @@
 """One-time serving artifact migration. Run: python -m src.build_serving_bundle.
 
-Train with the Phase 2 notebook parameters; save validation results only.
+Train the supervised models with SMOTENC and Isolation Forest on known-normal
+training rows; save validation results only.
 The full automated training pipeline and threshold selection are later steps.
 """
 from __future__ import annotations
@@ -10,10 +11,11 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier, IsolationForest
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import roc_auc_score
 from xgboost import XGBClassifier
 
+from src.benchmark_models import fit_isolation_forest
 from src.feature_engineering import TRAINING_PROFILE
 from src.models import SERVING_PATH, library_versions
 from src.paths import DATA_DIR
@@ -26,13 +28,11 @@ def build_bundle(data_path=DATA_DIR / "cloud_dataset.csv", output_path=SERVING_P
     models = {
         "Random Forest": RandomForestClassifier(n_estimators=200, max_depth=15, random_state=42, n_jobs=1),
         "XGBoost": XGBClassifier(n_estimators=300, max_depth=6, learning_rate=0.05, random_state=42, n_jobs=1, verbosity=0),
-        "Isolation Forest": IsolationForest(n_estimators=200, contamination=0.1, random_state=42, n_jobs=1),
+        "Isolation Forest": fit_isolation_forest(data["X_train_original"], data["y_train_original"]),
     }
     results = {}
     for name, model in models.items():
-        if name == "Isolation Forest":
-            model.fit(data["X_train_original"])
-        else:
+        if name != "Isolation Forest":
             model.fit(data["X_train"], data["y_train"])
         X = data["X_validation"]
         predictions = model.predict(X)
@@ -51,6 +51,8 @@ def build_bundle(data_path=DATA_DIR / "cloud_dataset.csv", output_path=SERVING_P
         "preprocessor": {**{k: data[k] for k in ("feature_order", "encoder", "scaler", "medians")},
                          "profile": vars(TRAINING_PROFILE)},
         "models": models, "validation_results": results,
+        "training_strategies": {"Random Forest": "SMOTENC", "XGBoost": "SMOTENC",
+                                "Isolation Forest": "known-normal original training rows"},
         "y_validation": data["y_validation"],
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
