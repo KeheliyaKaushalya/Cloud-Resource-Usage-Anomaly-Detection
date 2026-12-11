@@ -63,9 +63,9 @@ The class distribution is imbalanced. Accuracy alone is therefore insufficient t
 | Notebook | Purpose |
 | --- | --- |
 | [`01_eda.ipynb`](notebooks/01_eda.ipynb) | Explore the dataset and visualize resource usage and anomalies |
-| [`02_preprocessing.ipynb`](notebooks/02_preprocessing.ipynb) | Engineer features, encode categories, scale data, apply SMOTE and prepare splits |
-| [`03_models.ipynb`](notebooks/03_models.ipynb) | Train and compare Random Forest, XGBoost and Isolation Forest |
-| [`04_evaluation.ipynb`](notebooks/04_evaluation.ipynb) | Produce evaluation tables and visualizations |
+| [`02_preprocessing.ipynb`](notebooks/02_preprocessing.ipynb) | Split chronologically; fit training-only transforms and apply SMOTENC to training data only |
+| [`03_models.ipynb`](notebooks/03_models.ipynb) | Train and compare Random Forest, XGBoost and Isolation Forest on validation data |
+| [`04_evaluation.ipynb`](notebooks/04_evaluation.ipynb) | Legacy evaluation (hardcoded metrics; do not use for new experiments) |
 
 Random Forest and XGBoost use labeled examples to classify readings. Isolation Forest detects unusual observations through an unsupervised isolation-based approach.
 
@@ -79,7 +79,7 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | XGBoost | 99.96% | 1.0000 |
 | Isolation Forest | 41.23% | 0.1101 |
 
-**Evaluation caveat:** the current preprocessing notebook fits transformations and applies SMOTE before splitting the data. This introduces data leakage, and the evaluation notebook contains hardcoded metrics. The reported results must not be interpreted as evidence of real-world model accuracy. An independent test set, calculated metrics and consistent anomaly scoring are planned improvements.
+**Evaluation caveat:** the legacy deployed artifacts and reported metrics below were produced by the previous leakage-prone workflow. The updated preprocessing notebook creates a separate chronological train/validation/test experiment, with training-only imputation, encoding, scaling and SMOTENC. The model notebook compares validation scores only; do not run the legacy evaluation notebook for this experiment. The held-out test set is reserved for the final frozen model and threshold. The new experiment does not yet correct training-serving skew or validate real-world model accuracy.
 
 ## Technology stack
 
@@ -233,7 +233,7 @@ python -m pip install -r requirements-dev.txt
 python -m jupyter notebook
 ```
 
-Open notebooks in numerical order. They resolve project paths from within the repository without requiring a machine-specific working directory. Running the preprocessing or training notebooks can overwrite existing artifacts. Until the data leakage and evaluation issues are corrected, use a separate experimental branch or copy when retraining.
+Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experiment. They resolve project paths from within the repository and write only experimental artifacts to `outputs/leakage_free/` (ignored by Git). The existing serving artifacts are unchanged. Do not run `04_evaluation.ipynb` for this experiment: it still reads legacy artifacts and contains hardcoded metrics. The new split uses 70%/15%/15% of distinct timestamps, keeping all readings from the same minute together; rolling windows reset at partition boundaries and are calculated per user. Only the training partition is resampled.
 
 ## Repository structure
 
