@@ -1,0 +1,4 @@
+# Runtime dependencies plus tools needed by the automated tests.
+-r requirements.txt
+pytest>=8,<10
+httpx>=0.28,<1
