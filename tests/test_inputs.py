@@ -1,71 +1,67 @@
+"""Exercise production request validation via the HTTP boundary."""
 import pytest
-import pandas as pd
-import numpy as np
-from src.preprocess import preprocess_data
-from src.models import load_model
-import joblib
 
-class TestInputValidation:
-    
-    @pytest.fixture
-    def sample_input(self):
-        return {
-            'CPU_Usage': 75.5,
-            'Memory_Usage': 60.2,
-            'Disk_IO': 120.3,
-            'Network_IO': 80.1,
-            'Workload_Type': 'Batch',
-            'User_ID': 'user_001',
-            'timestamp': '2026-04-27 10:30:00'
-        }
-    
-    def test_valid_input(self, sample_input):
-        """Test valid input passes validation"""
-        df = pd.DataFrame([sample_input])
-        assert len(df) == 1
-        assert df['CPU_Usage'].iloc[0] >= 0
-        assert df['CPU_Usage'].iloc[0] <= 100
-    
-    def test_invalid_cpu_range(self, sample_input):
-        """Test CPU usage out of range"""
-        sample_input['CPU_Usage'] = 150  # Invalid
-        df = pd.DataFrame([sample_input])
-        with pytest.raises(ValueError):
-            validate_ranges(df)
-    
-    def test_missing_features(self, sample_input):
-        """Test missing required features"""
-        del sample_input['CPU_Usage']
-        df = pd.DataFrame([sample_input])
-        with pytest.raises(KeyError):
-            preprocess_data(df)
-    
-    def test_null_values(self, sample_input):
-        """Test null value handling"""
-        sample_input['Memory_Usage'] = np.nan
-        df = pd.DataFrame([sample_input])
-        assert df.isnull().sum().sum() > 0
-    
-    def test_prediction_output(self, sample_input):
-        """Test prediction output format"""
-        model = load_model()
-        df = pd.DataFrame([sample_input])
-        
-        # Preprocess
-        df_processed = preprocess_data(df)
-        
-        # Predict
-        prediction = model.predict(df_processed)
-        probabilities = model.predict_proba(df_processed)
-        
-        assert prediction[0] in [0, 1]
-        assert len(probabilities[0]) == 2
-        assert 0 <= probabilities[0][1] <= 1
 
-def validate_ranges(df):
-    """Validate metric ranges"""
-    if not ((df['CPU_Usage'] >= 0) & (df['CPU_Usage'] <= 100)).all():
-        raise ValueError("CPU Usage must be between 0 and 100")
-    if not ((df['Memory_Usage'] >= 0) & (df['Memory_Usage'] <= 100)).all():
-        raise ValueError("Memory Usage must be between 0 and 100")
-    return True
+@pytest.mark.parametrize("field", ["CPU_Usage", "Memory_Usage"])
+@pytest.mark.parametrize("value", [-0.1, 100.1, None, "not-a-number"])
+def test_invalid_percentage(client, fake_model, metrics, field, value):
+    metrics[field] = value
+    response = client.post("/predict", json=metrics)
+    assert response.status_code == 422, response.text
+    assert any(error["loc"] == ["body", field] for error in response.json()["detail"])
+    assert fake_model.inputs == []
+
+
+@pytest.mark.parametrize("value", [0, 100])
+def test_percentage_boundaries(client, metrics, value):
+    metrics.update(CPU_Usage=value, Memory_Usage=value)
+    response = client.post("/predict", json=metrics)
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("field", ["CPU_Usage", "Memory_Usage", "Disk_IO", "Network_IO",
+                                    "Workload_Type", "User_ID", "timestamp"])
+def test_required_field(client, fake_model, metrics, field):
+    del metrics[field]
+    response = client.post("/predict", json=metrics)
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", field] and error["type"] == "missing"
+               for error in response.json()["detail"])
+    assert fake_model.inputs == []
+
+
+@pytest.mark.parametrize("workload", ["Batch", "Interactive", "Streaming"])
+def test_currently_supported_workload_types(client, metrics, workload):
+    # These are the current API categories, NOT the dataset categories.
+    metrics["Workload_Type"] = workload
+    assert client.post("/predict", json=metrics).status_code == 200
+
+
+def test_unknown_workload(client, fake_model, metrics):
+    metrics["Workload_Type"] = "Unknown"
+    response = client.post("/predict", json=metrics)
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", "Workload_Type"] for error in response.json()["detail"])
+    assert fake_model.inputs == []
+
+
+def test_invalid_batch_member(client, fake_model, metrics):
+    invalid = dict(metrics, Memory_Usage=None)
+    response = client.post("/predict/batch", json={"metrics": [metrics, invalid]})
+    assert response.status_code == 422
+    assert any(error["loc"] == ["body", "metrics", 1, "Memory_Usage"]
+               for error in response.json()["detail"])
+    assert fake_model.inputs == []
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="Known defect: timestamp strings are parsed after request validation")
+def test_invalid_timestamp_is_client_error(client, metrics):
+    metrics["timestamp"] = "not-a-timestamp"
+    assert client.post("/predict", json=metrics).status_code == 422
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="Known defect: empty batches are accepted by the request schema")
+def test_empty_batch_is_client_error(client):
+    assert client.post("/predict/batch", json={"metrics": []}).status_code == 422
