@@ -8,6 +8,7 @@ import joblib
 from src.feature_engineering import FEATURES, CATEGORICAL, TRAINING_PROFILE
 from src.paths import OUTPUTS_DIR
 from src.preprocess import SCALED
+from src.thresholds import validate_policy
 
 SERVING_PATH = OUTPUTS_DIR / "serving_bundle.pkl"
 LIBRARIES = ("numpy", "pandas", "scipy", "scikit-learn", "xgboost", "joblib", "imbalanced-learn")
@@ -34,6 +35,7 @@ def load_serving_bundle(path: str | Path = SERVING_PATH):
     for model in bundle["models"].values():
         if list(model.feature_names_in_) != FEATURES:
             raise ValueError("Model feature schema is incompatible")
+    validate_policy(bundle)
     return bundle
 
 

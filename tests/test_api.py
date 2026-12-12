@@ -74,8 +74,9 @@ def test_model_info(client, fake_model):
     report = evaluate_bundle(load_serving_bundle())
     assert body["validation_rows"] == report["rows"]
     assert body["validation_anomaly_count"] == report["anomaly_count"]
-    assert body["validation_decision_rule"] == "model_default"
+    assert body["validation_decision_rule"] == "validation_max_f1"
     assert body["validation_metrics"] == report["models"]["Random Forest"]["metrics"]
+    assert body["decision_threshold"] == report["models"]["Random Forest"]["threshold"]
 
 
 @pytest.mark.parametrize("endpoint", ["/predict", "/predict/batch"])
@@ -83,7 +84,7 @@ def test_model_failure_returns_server_error(client, fake_model, metrics, monkeyp
     def fail(frame):
         raise RuntimeError("simulated model failure")
 
-    monkeypatch.setattr(fake_model, "predict", fail)
+    monkeypatch.setattr(fake_model, "predict_proba", fail)
     payload = metrics if endpoint == "/predict" else {"metrics": [metrics]}
     response = client.post(endpoint, json=payload)
     assert response.status_code == 500

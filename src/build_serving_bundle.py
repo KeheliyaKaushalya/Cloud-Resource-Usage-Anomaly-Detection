@@ -2,7 +2,7 @@
 
 Train the supervised models with SMOTENC and Isolation Forest on known-normal
 training rows; save validation results only.
-The full automated training pipeline and threshold selection are later steps.
+Freeze validation-selected F1 thresholds; never score the final test partition.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from src.feature_engineering import TRAINING_PROFILE
 from src.models import SERVING_PATH, library_versions
 from src.paths import DATA_DIR
 from src.training_preprocessing import prepare_training_data
+from src.thresholds import freeze_thresholds
 
 
 def build_bundle(data_path=DATA_DIR / "cloud_dataset.csv", output_path=SERVING_PATH):
@@ -55,6 +56,7 @@ def build_bundle(data_path=DATA_DIR / "cloud_dataset.csv", output_path=SERVING_P
                                 "Isolation Forest": "known-normal original training rows"},
         "y_validation": data["y_validation"],
     }
+    bundle["threshold_policy"] = freeze_thresholds(bundle)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, output_path, compress=3)
     return output_path
