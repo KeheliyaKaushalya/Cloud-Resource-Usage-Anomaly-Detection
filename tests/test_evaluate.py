@@ -71,11 +71,12 @@ def test_recomputed_validation_metrics_match_saved_outputs(bundle, monkeypatch):
         monkeypatch.setattr(obj, 'fit', fail)
     # Guard the actual scored row count, rather than assuming the caller uses validation.
     for model in bundle['models'].values():
-        predict = model.predict
+        method = "decision_function" if type(model).__name__ == "IsolationForest" else "predict_proba"
+        predict = getattr(model, method)
         def guarded(frame, predict=predict):
             assert len(frame) == bundle['split_metadata']['validation']['rows']
             return predict(frame)
-        monkeypatch.setattr(model, 'predict', guarded)
+        monkeypatch.setattr(model, method, guarded)
     actual = evaluate_validation(bundle)
     expected = evaluate_bundle(bundle)
     assert actual['partition'] == 'validation'

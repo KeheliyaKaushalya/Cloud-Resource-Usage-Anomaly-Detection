@@ -79,7 +79,7 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | XGBoost | 99.96% | 1.0000 |
 | Isolation Forest | 41.23% | 0.1101 |
 
-**Evaluation caveat:** the historical results above came from a leakage-prone workflow and are not the current serving metrics. The new serving bundle is trained using chronological partitions and training-only imputation, encoding, scaling and SMOTENC. The dashboard and API calculate actual validation metrics from this bundle. The final test partition remains reserved for the frozen model and threshold. Neither validation results nor preprocessing parity establish real-world model accuracy.
+**Evaluation caveat:** the historical results above came from a leakage-prone workflow and are not the current serving metrics. The new serving bundle is trained using chronological partitions and training-only imputation, encoding, scaling and SMOTENC. The dashboard and API calculate actual validation metrics from this bundle. The final test partition was assessed only after freezing the three serving models and their validation-selected thresholds (see the final assessment below). These results do not establish real-world model accuracy.
 
 ## Technology stack
 
@@ -147,7 +147,7 @@ Install `requirements-dev.txt` only when notebook development or the complete de
 
 ### 4. Check existing artifacts
 
-The application now uses the tracked `outputs/serving_bundle.pkl`, which contains all three models, their matching fitted encoder, scaler and medians, the feature contract, dependency versions and validation results. Install the pinned ML requirements; the loader checks the bundle's library versions and feature schema. Only load trusted pickle/joblib files. The older model and preprocessing files remain in the repository for historical notebook compatibility, but are no longer loaded by the API or dashboard.
+The application now uses the tracked `outputs/serving_bundle.pkl`, which contains all three models, their matching fitted encoder, scaler and medians, the feature contract, dependency versions, validation results and the frozen decision threshold policy. Install the pinned ML requirements; the loader checks the bundle's library versions and feature schema. Only load trusted pickle/joblib files. The older model and preprocessing files remain in the repository for historical notebook compatibility, but are no longer loaded by the API or dashboard.
 
 To regenerate the serving bundle with the same training settings (no notebook installation required):
 
@@ -155,7 +155,7 @@ To regenerate the serving bundle with the same training settings (no notebook in
 python -m src.build_serving_bundle
 ```
 
-This is an explicit offline migration command, not automatic retraining during application startup. It does not score the final test partition. Restart the API and dashboard after rebuilding.
+This is an explicit offline migration command, not automatic retraining during application startup. It selects thresholds from validation only and does not score the final test partition. Restart the API and dashboard after rebuilding.
 
 ## Running the application
 
@@ -191,7 +191,7 @@ Open the interactive API documentation at <http://localhost:8000/docs> or the he
 | --- | --- | --- |
 | GET | `/` | Service information |
 | GET | `/health` | Basic service health response |
-| GET | `/model/info` | Model information, fitted workload categories and labeled validation metrics (final test metrics pending) |
+| GET | `/model/info` | Model information, fitted workload categories and labeled validation metrics and the active decision threshold (final test report is offline) |
 | POST | `/predict` | Single Random Forest prediction |
 | POST | `/predict/batch` | Batch Random Forest predictions |
 
@@ -209,7 +209,7 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 }
 ```
 
-For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves final `performance` as `null`.
+For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves `performance` as `null` because the endpoint exposes validation metrics only. Both prediction endpoints return `decision_threshold` and use `score >= threshold`. `confidence` is the model probability estimate assigned to the returned class (not a calibrated confidence measure); it may be below 0.5 if the tuned boundary differs from 0.5.
 
 ### Optional database initialization
 
@@ -249,11 +249,11 @@ Run `02_preprocessing.ipynb` then `03_models.ipynb` for the leakage-free experim
 python -m src.evaluate
 ```
 
-This command verifies the dataset fingerprint, applies the saved fitted transformations to the chronological validation partition, and recomputes predictions without fitting models or selecting thresholds. It writes `validation_metrics.csv` and `validation_report.json` under the ignored `outputs/leakage_free/evaluation/` directory. The JSON contains per-class classification reports, confusion matrices, ROC and precision–recall curve coordinates and provenance (dataset fingerprint, validation split, library versions, default model decision rules). The dashboard and `/model/info` use the same metric functions on the saved validation predictions.
+This command verifies the dataset fingerprint, applies the saved fitted transformations to the chronological validation partition, and recomputes predictions without fitting models or selecting thresholds. It writes `validation_metrics.csv` and `validation_report.json` under the ignored `outputs/leakage_free/evaluation/` directory. The JSON contains per-class classification reports, confusion matrices, ROC and precision–recall curve coordinates and provenance (dataset fingerprint, validation split, library versions, frozen decision rules and bundle fingerprint). The dashboard and `/model/info` use the same metric functions on the saved validation predictions.
 
 Accuracy, balanced accuracy, precision, recall, F1, specificity, false positive and false negative rates, ROC-AUC, trapezoidal PR-AUC and average precision are calculated directly from labels and predictions or continuous anomaly scores. PR-AUC and average precision are distinct summaries. The Isolation Forest score is the negative decision function (higher is more anomalous), not a calibrated probability. Confusion matrix order is normal then anomaly. Undefined positive-class precision/F1 from no predicted positives are zero; evaluation with only one actual class is rejected. Validation prevalence is the precision–recall reference baseline.
 
-The evaluation uses the models' existing default decisions. Do not use these metrics as final test performance; model selection and threshold optimization are still pending. The dataset covers a single day and validation uses a supplied sequence of readings, whereas a single API request without history may behave differently.
+The evaluation uses frozen validation-max-F1 thresholds. The benchmark command below intentionally retains model-default decisions for comparison. Do not interpret validation metrics as final test performance. The dataset covers a single day and validation uses a supplied sequence of readings, whereas a single API request without history may behave differently.
 
 ## Validation benchmarks and Isolation Forest
 
@@ -263,7 +263,7 @@ python -m src.benchmark_models
 
 This optional experiment verifies the dataset fingerprint and compares eight approaches on the same chronological validation partition. It writes `validation_benchmarks.csv` and `validation_benchmarks.json` to the ignored `outputs/leakage_free/benchmarks/` directory. It does not replace the serving artifact, fit on validation data, or transform or score final test rows. All newly fitted models use original training rows; the saved supervised models are the SMOTENC comparators. The logistic baseline uses balanced class weights and one-hot encoding for the two categorical features, fitted on training only. Class-weighted tree alternatives use the same model hyperparameters as the SMOTENC variants, without resampling.
 
-The Isolation Forest comparison holds the number of trees (200), seed (42) and contamination (0.1) constant. The new serving model fits only the 9,176 known-normal training rows, instead of all 10,080 original training rows. Features are computed before filtering so historical rolling context remains intact. Labels select the normal reference population, so this is novelty detection rather than a completely label-free experiment. Preprocessing statistics are still fitted on the entire original training partition. Neither variant uses synthetic observations. The default decision boundary is not optimized in this step.
+The Isolation Forest comparison holds the number of trees (200), seed (42) and contamination (0.1) constant. The new serving model fits only the 9,176 known-normal training rows, instead of all 10,080 original training rows. Features are computed before filtering so historical rolling context remains intact. Labels select the normal reference population, so this is novelty detection rather than a completely label-free experiment. Preprocessing statistics are still fitted on the entire original training partition. Neither variant uses synthetic observations. The benchmark compares the default decision boundaries, not the active tuned policies.
 
 Measured validation results (2,160 readings, 180 anomalies):
 
@@ -278,7 +278,46 @@ Measured validation results (2,160 readings, 180 anomalies):
 | XGBoost (SMOTENC) | 1.0000 | 0.9944 | 0.9972 | 1.0000 | 0.9999 | 0 | 1 |
 | XGBoost (weighted) | 0.9945 | 1.0000 | 0.9972 | 1.0000 | 0.9999 | 1 | 0 |
 
-The normal-only model is selected for serving based on higher validation average precision, but produces more false alerts at the default boundary. Threshold selection remains a separate step. A majority predictor reaches 91.67% accuracy while missing every anomaly. Its constant ranking gives average precision equal to anomaly prevalence; trapezoidal PR-AUC can be misleading for tied scores. Logistic regression is already highly competitive and class weighting matches or nearly matches the resampled supervised alternatives. These results do not establish superiority on new days or users. The two supervised serving models are unchanged in training strategy and the final test set is reserved for independent evaluation after decisions are frozen.
+The normal-only model is selected for serving based on higher validation average precision, but produces more false alerts at the default boundary. The threshold selection results are documented below. A majority predictor reaches 91.67% accuracy while missing every anomaly. Its constant ranking gives average precision equal to anomaly prevalence; trapezoidal PR-AUC can be misleading for tied scores. Logistic regression is already highly competitive and class weighting matches or nearly matches the resampled supervised alternatives. These results do not establish superiority on new days or users. The two supervised serving models are unchanged in training strategy and the final test set was scored only after freezing these choices and the validation thresholds.
+
+## Threshold optimization and frozen holdout assessment
+
+`src/thresholds.py` searches all distinct validation score boundaries, grouping ties and including all-positive and all-negative decisions. It selects the maximum F1 threshold, breaking ties by fewer false positives and then the higher threshold. Interior boundaries use midpoints between distinct scores. The selected policy is serialized in the serving bundle; neither API nor dashboard fits or tunes on incoming requests. Both use `score >= threshold`. Supervised model scores are positive-class probability estimates (not calibrated after SMOTENC); Isolation Forest scores are negative decision-function values, not probabilities.
+
+The existing model choices and training strategies are retained. Threshold tuning changes decisions, not ranking metrics or fitted model parameters. The active policy is maximum validation F1, chosen as a reproducible default in the absence of an operational cost requirement.
+
+```bash
+python -m src.thresholds
+python -m src.thresholds --fp-cost 1 --fn-cost 5
+```
+
+The second command demonstrates configurable relative error costs; it writes a validation-only comparison and never modifies the active serving policy. A false alarm costs 1 unit and a missed anomaly costs 5 illustrative units by default. These are not measured operational costs. Reports are written to the ignored `outputs/leakage_free/thresholds/` directory. The dashboard also displays these comparisons.
+
+| Model | Frozen threshold | Validation precision | Validation recall | Validation F1 | FP | FN |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Random Forest | 0.467493 | 1.0000 | 1.0000 | 1.0000 | 0 | 0 |
+| XGBoost | 0.545447 | 1.0000 | 0.9944 | 0.9972 | 0 | 1 |
+| Isolation Forest | 0.043692 | 0.7064 | 0.8556 | 0.7739 | 64 | 26 |
+
+Isolation Forest's default F1 was 0.5381 (309 false positives, zero false negatives). The alternative illustrative minimum-cost threshold of 0.027981 yields 119 false positives and two false negatives on validation. It is not deployed. F1 maximization need not minimize operational costs or maximize recall.
+
+### Final chronological test assessment
+
+The three model configurations and maximum-F1 decision rules were frozen using training and validation before scoring the final 2,160 rows (1,987 normal, 173 anomalies). The following is the actual result for the included bundle; the reports bind the evaluation to the dataset and exact bundle SHA-256.
+
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | Average precision | FP | FN |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Random Forest | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 0 | 0 |
+| XGBoost | 0.9995 | 1.0000 | 0.9942 | 0.9971 | 0.9999 | 0.9994 | 0 | 1 |
+| Isolation Forest | 0.9519 | 0.6667 | 0.7977 | 0.7263 | 0.9793 | 0.7366 | 69 | 35 |
+
+See [test metrics CSV](reports/test_metrics.csv) and [full test report JSON](reports/test_report.json). To reproduce the assessment without modifying the tracked reports:
+
+```bash
+python -m src.evaluate --partition test
+```
+
+Do not use this test report to select future hyperparameters, model configurations or thresholds. The holdout has now been opened; subsequent development needs a new independent test dataset for a fresh unbiased assessment. The existing dataset covers just one day and the same ten users; potential label-rule shortcuts, distribution shifts, unseen users and single-reading inference without rolling history remain unvalidated. The dashboard's majority vote is illustrative, not an evaluated ensemble.
 
 ## Shared feature engineering
 
@@ -314,7 +353,10 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   ├── training_preprocessing.py # Leakage-safe offline preprocessing
 │   ├── models.py               # Matched model bundle loading
 │   ├── build_serving_bundle.py  # Explicit artifact migration
-│   └── evaluate.py             # Validation metrics and report export
+│   ├── benchmark_models.py     # Validation-only model experiments
+│   ├── thresholds.py           # Validation threshold selection and scoring
+│   └── evaluate.py             # Validation and explicit holdout assessment
+├── reports/                    # Frozen final test assessment
 ├── tests/                      # API, input and portability tests
 ├── docker/                     # Prototype deployment configuration
 ├── report/                     # Project report

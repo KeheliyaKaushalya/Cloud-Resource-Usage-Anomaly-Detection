@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, field_validator
 from src.models import load_serving_bundle
 from src.evaluate import evaluate_bundle
+from src.thresholds import anomaly_scores, threshold_predictions
 from src.preprocess import preprocess_data
 import pandas as pd
 from typing import List, Dict
@@ -30,6 +31,7 @@ def load_artifacts():
 serving_bundle = load_serving_bundle()
 model, preprocessor = serving_bundle["models"]["Random Forest"], serving_bundle["preprocessor"]
 validation_report = evaluate_bundle(serving_bundle)
+DECISION_THRESHOLD = serving_bundle["threshold_policy"]["models"]["Random Forest"]["threshold"]
 FEATURE_ORDER = list(getattr(model, "feature_names_in_", []))
 
 # Logging setup
@@ -65,6 +67,7 @@ class PredictionResponse(BaseModel):
     prediction: int
     anomaly_probability: float
     confidence: float
+    decision_threshold: float
     timestamp: str
     feature_importance: Dict[str, float]
 
@@ -97,8 +100,8 @@ async def predict(metrics: CloudMetrics):
             input_data = input_data[FEATURE_ORDER]
         
         # Make prediction
-        prediction = model.predict(input_data)[0]
-        probabilities = model.predict_proba(input_data)[0]
+        probability = float(anomaly_scores("Random Forest", model, input_data)[0])
+        prediction = threshold_predictions([probability], DECISION_THRESHOLD)[0]
         
         # Get feature importance
         feature_importance = dict(zip(
@@ -113,12 +116,13 @@ async def predict(metrics: CloudMetrics):
             reverse=True
         )[:5])
         
-        logger.info(f"Prediction: {prediction}, Probability: {probabilities[1]}")
+        logger.info(f"Prediction: {prediction}, Probability: {probability}")
         
         return PredictionResponse(
             prediction=int(prediction),
-            anomaly_probability=float(probabilities[1]),
-            confidence=float(max(probabilities)),
+            anomaly_probability=float(probability),
+            confidence=probability if prediction else 1 - probability,
+            decision_threshold=DECISION_THRESHOLD,
             timestamp=datetime.now().isoformat(),
             feature_importance=top_features
         )
@@ -142,16 +146,17 @@ async def predict_batch(batch: BatchMetrics):
         # Restore request order after chronological feature calculation.
         input_data = input_data.sort_index()
         # Make predictions
-        predictions = model.predict(input_data)
-        probabilities = model.predict_proba(input_data)
+        probabilities = anomaly_scores("Random Forest", model, input_data)
+        predictions = threshold_predictions(probabilities, DECISION_THRESHOLD)
         
         results = []
         for i, (pred, prob) in enumerate(zip(predictions, probabilities)):
             results.append({
                 "index": i,
                 "prediction": int(pred),
-                "anomaly_probability": float(prob[1]),
-                "confidence": float(max(prob))
+                "anomaly_probability": float(prob),
+                "confidence": float(prob if pred else 1 - prob),
+                "decision_threshold": DECISION_THRESHOLD
             })
         
         return {
@@ -171,12 +176,13 @@ async def model_info():
         "model_type": "Random Forest",
         "n_features": len(model.feature_importances_),
         "n_estimators": model.n_estimators,
-        "performance": None,  # Final test metrics are not available yet.
+        "performance": None,  # This endpoint reports validation only; holdout report is offline.
         "evaluation_status": "validation_only",
         "validation_metrics": validation_report["models"]["Random Forest"]["metrics"],
         "validation_rows": validation_report["rows"],
         "validation_anomaly_count": validation_report["anomaly_count"],
         "validation_decision_rule": validation_report["decision_rule"],
+        "decision_threshold": DECISION_THRESHOLD,
         "workload_types": preprocessor["encoder"].categories_[0].tolist(),
         "unknown_user_code": -1,
     }

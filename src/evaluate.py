@@ -1,7 +1,7 @@
 """Reproducible binary anomaly metrics; higher scores must mean more anomalous.
 
-Run ``python -m src.evaluate`` to rescore the validation partition only.
-No model fitting, threshold tuning, or final test scoring takes place here.
+Run ``python -m src.evaluate`` for validation or explicitly pass
+``--partition test`` for the frozen holdout assessment. No model fitting or tuning.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from sklearn.metrics import (
 )
 
 from src.paths import DATA_DIR, OUTPUTS_DIR
+from src.thresholds import anomaly_scores, threshold_predictions, validate_policy
 
 
 def evaluate_predictions(y_true, predictions, scores):
@@ -65,49 +66,63 @@ def evaluate_predictions(y_true, predictions, scores):
     }
 
 
-def evaluate_bundle(bundle, *, validation_results=None):
-    """Calculate reports from a matched bundle's saved validation outputs."""
-    y = bundle["y_validation"]
-    results = bundle["validation_results"] if validation_results is None else validation_results
+def _partition_report(bundle, y, results, partition, *, use_default=False):
     if set(results) != set(bundle["models"]):
-        raise ValueError("Validation results must cover every bundled model")
-    reports = {name: evaluate_predictions(y, result["preds"], result["proba"])
-               for name, result in results.items()}
+        raise ValueError("Evaluation results must cover every bundled model")
+    policy = validate_policy(bundle)
+    reports = {}
+    for name, result in results.items():
+        threshold = policy["models"][name]["threshold"]
+        pred = result["preds"] if use_default else threshold_predictions(result["proba"], threshold)
+        reports[name] = evaluate_predictions(y, pred, result["proba"])
+        if not use_default:
+            reports[name]["threshold"] = threshold
+            reports[name]["score_kind"] = policy["models"][name]["score_kind"]
     return {
-        "partition": "validation", "decision_rule": "model_default",
+        "partition": partition, "decision_rule": "model_default" if use_default else "validation_max_f1",
         "rows": len(y), "anomaly_count": int(np.sum(y)),
         "anomaly_prevalence": float(np.mean(y)),
         "dataset_sha256": bundle["dataset_sha256"],
-        "split_metadata": {**bundle["split_metadata"]["validation"],
-            "class_counts": {str(k): int(v) for k, v in bundle["split_metadata"]["validation"]["class_counts"].items()}},
+        "split_metadata": {**bundle["split_metadata"][partition],
+            "class_counts": {str(k): int(v) for k, v in bundle["split_metadata"][partition]["class_counts"].items()}},
         "library_versions": bundle["library_versions"], "models": reports,
     }
 
 
-def evaluate_validation(bundle, data_path=DATA_DIR / "cloud_dataset.csv"):
-    """Recompute predictions on the original validation rows, using fitted transforms."""
+def evaluate_bundle(bundle, *, validation_results=None, use_default=False):
+    """Report saved validation scores under frozen thresholds (or default benchmark)."""
+    results = bundle["validation_results"] if validation_results is None else validation_results
+    return _partition_report(bundle, bundle["y_validation"], results, "validation", use_default=use_default)
+
+
+def _score_partition(bundle, data_path, partition):
     from src.preprocess import preprocess_data
     from src.training_preprocessing import split_by_time, TARGET
 
+    validate_policy(bundle)
     raw_bytes = Path(data_path).read_bytes()
     if hashlib.sha256(raw_bytes.replace(b"\r\n", b"\n")).hexdigest() != bundle["dataset_sha256"]:
         raise ValueError("Dataset fingerprint differs from the serving bundle")
-    validation = split_by_time(pd.read_csv(data_path))["validation"]
-    X = preprocess_data(validation, preprocessor=bundle["preprocessor"])
-    y = validation.loc[X.index, TARGET].to_numpy()
-    if not np.array_equal(y, np.asarray(bundle["y_validation"])):
+    raw = split_by_time(pd.read_csv(data_path))[partition]
+    X = preprocess_data(raw, preprocessor=bundle["preprocessor"])
+    y = raw.loc[X.index, TARGET].to_numpy()
+    if partition == "validation" and not np.array_equal(y, np.asarray(bundle["y_validation"])):
         raise ValueError("Validation labels differ from the serving bundle")
     results = {}
     for name, model in bundle["models"].items():
-        pred = model.predict(X)
-        if name == "Isolation Forest":
-            pred = (pred == -1).astype(int)
-            score = -model.decision_function(X)
-        else:
-            positive = list(model.classes_).index(1)
-            score = model.predict_proba(X)[:, positive]
-        results[name] = {"preds": pred, "proba": score}
-    return evaluate_bundle(bundle, validation_results=results)
+        score = anomaly_scores(name, model, X)
+        results[name] = {"proba": score}
+    return _partition_report(bundle, y, results, partition)
+
+
+def evaluate_validation(bundle, data_path=DATA_DIR / "cloud_dataset.csv"):
+    """Recompute frozen-policy validation results without fitting."""
+    return _score_partition(bundle, data_path, "validation")
+
+
+def evaluate_test(bundle, data_path=DATA_DIR / "cloud_dataset.csv"):
+    """Explicit final assessment; never use these scores for threshold selection."""
+    return _score_partition(bundle, data_path, "test")
 
 
 def metrics_table(report):
@@ -119,8 +134,9 @@ def metrics_table(report):
 def write_report(report, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    metrics_table(report).to_csv(output_dir / "validation_metrics.csv")
-    (output_dir / "validation_report.json").write_text(
+    partition = report["partition"]
+    metrics_table(report).to_csv(output_dir / f"{partition}_metrics.csv")
+    (output_dir / f"{partition}_report.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return output_dir
 
@@ -132,10 +148,13 @@ def main():
     parser.add_argument("--bundle", type=Path, default=SERVING_PATH)
     parser.add_argument("--data", type=Path, default=DATA_DIR / "cloud_dataset.csv")
     parser.add_argument("--output-dir", type=Path, default=OUTPUTS_DIR / "leakage_free" / "evaluation")
+    parser.add_argument("--partition", choices=["validation", "test"], default="validation")
     args = parser.parse_args()
-    report = evaluate_validation(load_serving_bundle(args.bundle), args.data)
+    evaluator = evaluate_validation if args.partition == "validation" else evaluate_test
+    report = evaluator(load_serving_bundle(args.bundle), args.data)
+    report["bundle_sha256"] = hashlib.sha256(args.bundle.read_bytes()).hexdigest()
     print(metrics_table(report).round(4).to_string())
-    print(f"Validation only: {report['rows']} rows; reports saved to {write_report(report, args.output_dir)}")
+    print(f"{args.partition.capitalize()} assessment: {report['rows']} rows; reports saved to {write_report(report, args.output_dir)}")
 
 
 if __name__ == "__main__":

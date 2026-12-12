@@ -45,5 +45,5 @@ def test_real_api_prediction_smoke(metrics):
     body = response.json()
     assert body["prediction"] in (0, 1)
     assert 0 <= body["anomaly_probability"] <= 1
-    assert body["confidence"] == pytest.approx(max(body["anomaly_probability"],
-                                                   1 - body["anomaly_probability"]))
+    assert body["prediction"] == int(body["anomaly_probability"] >= body["decision_threshold"])
+    assert body["confidence"] == pytest.approx(body["anomaly_probability"] if body["prediction"] else 1 - body["anomaly_probability"])

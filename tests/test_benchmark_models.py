@@ -77,7 +77,7 @@ def test_benchmark_only_uses_training_and_validation(bundle, monkeypatch, tmp_pa
     assert dummy["average_precision"] == pytest.approx(180 / 2160)
     assert dummy["accuracy"] == pytest.approx(1980 / 2160)
     assert table.loc["Isolation Forest (normal only)", "average_precision"] > table.loc["Isolation Forest (all rows)", "average_precision"]
-    pd.testing.assert_series_equal(table.loc["Isolation Forest (normal only)"], metrics_table(evaluate_bundle(bundle)).loc["Isolation Forest"], check_names=False)
+    pd.testing.assert_series_equal(table.loc["Isolation Forest (normal only)"], metrics_table(evaluate_bundle(bundle, use_default=True)).loc["Isolation Forest"], check_names=False)
     experiments.write_benchmark(report, tmp_path)
     assert json.loads((tmp_path / "validation_benchmarks.json").read_text()) == report
     csv = pd.read_csv(tmp_path / "validation_benchmarks.csv", index_col="model")

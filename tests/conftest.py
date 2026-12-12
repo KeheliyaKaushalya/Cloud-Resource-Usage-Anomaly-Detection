@@ -25,6 +25,7 @@ class DeterministicModel:
     feature_importances_ = np.arange(1, len(FEATURE_ORDER) + 1, dtype=float)
     feature_importances_ /= feature_importances_.sum()
     n_estimators = 10
+    classes_ = np.array([0, 1])
 
     def __init__(self, scaler):
         self.inputs = []
@@ -32,11 +33,11 @@ class DeterministicModel:
 
     def predict(self, frame):
         assert list(frame.columns) == FEATURE_ORDER
-        self.inputs.append(frame.copy())
         return (frame["CPU_Usage"].to_numpy() >= self.cpu_threshold).astype(int)
 
     def predict_proba(self, frame):
         assert list(frame.columns) == FEATURE_ORDER
+        self.inputs.append(frame.copy())
         anomaly = np.where(frame["CPU_Usage"].to_numpy() >= self.cpu_threshold, 0.9, 0.2)
         return np.column_stack((1 - anomaly, anomaly))
 

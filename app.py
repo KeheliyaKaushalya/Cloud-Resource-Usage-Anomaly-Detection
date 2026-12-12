@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import ConfusionMatrixDisplay
 from src.evaluate import evaluate_bundle, metrics_table
+from src.thresholds import anomaly_scores, threshold_predictions, validation_comparison
 import os
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
 from src.preprocess import dashboard_features
@@ -315,7 +316,7 @@ elif page == "⚙️ Preprocessing":
 # ══════════════════════════════════════════════════════════════
 elif page == "🤖 Model Results":
     st.title("Model Validation Results")
-    st.caption("Chronological validation partition only. Final test evaluation is reserved.")
+    st.caption("Chronological validation results under the frozen F1 thresholds. Final holdout report is generated separately.")
 
     try:
         bundle = load_models()
@@ -328,8 +329,12 @@ elif page == "🤖 Model Results":
         st.subheader("Summary Metrics Table")
         st.caption("Isolation Forest is fitted on known-normal training rows. Run python -m src.benchmark_models for validation comparisons with simple baselines and class-weighted models.")
         st.caption(f"{report['rows']:,} validation readings; {report['anomaly_count']:,} anomalies. "
-                   "Metrics use each model's default decision rule; no threshold tuning yet.")
+                   "Metrics use frozen thresholds selected on validation data.")
         st.dataframe(summary.round(4), use_container_width=True)
+        st.subheader("Threshold trade-offs (validation only)")
+        st.caption("The F1 policy is active. The cost example (false negative = 5, false positive = 1) is illustrative, not deployed.")
+        comparison = validation_comparison(bundle)
+        st.dataframe(comparison[["model", "rule", "threshold", "precision", "recall", "f1", "fp", "fn", "cost"]].round(4), use_container_width=True)
         st.caption("Higher is better for accuracy, balanced accuracy, precision, recall, F1, "
                    "specificity, ROC-AUC, PR-AUC and average precision. Lower is better for error rates. "
                    "PR-AUC is trapezoidal area; average precision uses recall-weighted precision.")
@@ -486,17 +491,16 @@ elif page == "🎯 Live Prediction":
 
             for i, (name, res) in enumerate(results.items()):
                 model = res['model']
+                threshold = bundle["threshold_policy"]["models"][name]["threshold"]
+                score_val = float(anomaly_scores(name, model, X_scaled)[0])
+                pred = int(threshold_predictions([score_val], threshold)[0])
                 if name == 'Isolation Forest':
-                    raw_pred  = model.predict(X_scaled)
-                    pred      = 1 if raw_pred[0] == -1 else 0
-                    score_val = -model.decision_function(X_scaled)[0]
-                    conf_str  = f"Anomaly score (higher = more unusual): `{score_val:.4f}`"
+                    conf_str = f"Anomaly score (not a probability): `{score_val:.4f}`"
                     proba_display = None
                 else:
-                    pred          = model.predict(X_scaled)[0]
-                    proba_val     = float(model.predict_proba(X_scaled)[0][1])
-                    conf_str      = f"Anomaly probability: **{proba_val*100:.1f}%**"
-                    proba_display = proba_val
+                    conf_str = f"Anomaly probability estimate: **{score_val*100:.1f}%**"
+                    proba_display = score_val
+                conf_str += f"  |  Threshold: `{threshold:.4f}`"
 
                 if pred == 1:
                     vote_count += 1
@@ -511,7 +515,8 @@ elif page == "🎯 Live Prediction":
                         if proba_display:
                             st.progress(proba_display)
 
-            # Consensus
+            # Illustrative vote only; no ensemble threshold was validated.
+            st.caption("Model voting is illustrative; the ensemble has not been independently evaluated.")
             st.markdown("---")
             if vote_count >= 2:
                 st.error(f"### 🚨 CONSENSUS: ANOMALY ({vote_count}/3 models agree)")
