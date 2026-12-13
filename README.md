@@ -155,7 +155,7 @@ To regenerate the serving bundle with the same training settings (no notebook in
 python -m src.build_serving_bundle
 ```
 
-This is an explicit offline migration command, not automatic retraining during application startup. It selects thresholds from validation only and does not score the final test partition. Restart the API and dashboard after rebuilding.
+This legacy command explicitly replaces the active artifact, which invalidates the association with the archived test report unless its exact artifact hash matches. Prefer isolated candidate training below. Restart the API and dashboard after any deliberate artifact replacement.
 
 ## Running the application
 
@@ -327,6 +327,40 @@ Training, FastAPI and Streamlit now use `TRAINING_PROFILE`: five-reading causal 
 
 The bundle stores a dataset fingerprint (line-ending normalized), library versions and the ordered feature contract. It is a matched artifact, not yet a full model registry. The old artifacts and their inconsistent serialized library versions are preserved for historical reference.
 
+## Automated candidate training
+
+Run the complete offline training workflow from the project root (no notebook or Airflow installation needed):
+
+```bash
+python -m pipelines.model_training
+```
+
+For a faster smoke experiment or a different labeled CSV:
+
+```bash
+python -m pipelines.model_training --rf-estimators 20 --xgb-estimators 30 --if-estimators 20
+python -m pipelines.model_training --data data/cloud_dataset.csv --random-state 42
+python -m pipelines.model_training --help
+```
+
+All model settings default to the existing Phase 2 configuration. The chronological split, feature contract, training-only SMOTENC, normal-reference Isolation Forest and maximum-validation-F1 decision policy are intentionally fixed. The test partition is not feature-transformed or scored by candidate training. Its boundaries and class counts are recorded as metadata only. Use a new independent holdout for future model selection, since the original holdout has already been opened.
+
+Ingestion reads one CSV snapshot for parsing and the line-ending-normalized fingerprint; rejects missing columns, ambiguous user/timestamp pairs, invalid labels, malformed numerics, insufficient training classes or single-class validation. Existing exact duplicate removal and training-median imputation are retained. Physical range violations (negative readings and percentages above 100) are counted and logged, not silently clipped; the historical dataset contains such values and needs a separate data-quality review.
+
+Every successful run writes a unique directory under the ignored `outputs/leakage_free/training_runs/` (override the parent with `--output-dir`):
+
+```text
+<training-run-id>/
+├── serving_bundle.pkl       # candidate, not active
+├── validation_metrics.csv
+├── validation_report.json
+└── manifest.json            # configuration, provenance, data quality and file hashes
+```
+
+The run validates the serialized bundle before publication. Files are staged in a temporary sibling directory and renamed together when complete. Ordinary failures return a nonzero CLI exit status, log the error and remove staging files; abrupt process termination can leave a hidden staging directory. No successful run replaces `outputs/serving_bundle.pkl` or the archived `reports/test_report.json`. No automatic model promotion, hyperparameter search or Airflow scheduling is implemented yet.
+
+To evaluate a candidate again, use `python -m src.evaluate --bundle <candidate-path> --data <original-csv>`. The artifact must come from a trusted source; joblib deserialization is not safe for untrusted files. Review the manifest and validation report before any separate deployment decision.
+
 ## Repository structure
 
 ```text
@@ -344,15 +378,15 @@ Cloud-Resource-Usage-Anomaly-Detection/
 ├── outputs/                    # Matched serving bundle and historical artifacts
 ├── pipelines/
 │   ├── airflow_dag.py          # Prototype orchestration
-│   ├── data_ingestion.py       # Reserved ingestion module
-│   └── model_training.py       # Reserved training module
+│   ├── data_ingestion.py       # Labeled CSV ingestion and quality checks
+│   └── model_training.py       # Automated candidate training CLI
 ├── src/
 │   ├── paths.py                # Shared project paths
 │   ├── feature_engineering.py  # Shared feature schema and calculation profiles
 │   ├── preprocess.py           # Shared fitted transformations
 │   ├── training_preprocessing.py # Leakage-safe offline preprocessing
 │   ├── models.py               # Matched model bundle loading
-│   ├── build_serving_bundle.py  # Explicit artifact migration
+│   ├── build_serving_bundle.py  # Shared training and explicit artifact rebuild
 │   ├── benchmark_models.py     # Validation-only model experiments
 │   ├── thresholds.py           # Validation threshold selection and scoring
 │   └── evaluate.py             # Validation and explicit holdout assessment
