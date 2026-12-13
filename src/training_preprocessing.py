@@ -42,14 +42,15 @@ def engineer_partition(partition: pd.DataFrame, medians: pd.Series) -> pd.DataFr
     return prepare_features(partition, medians)
 
 
-def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42) -> dict:
-    """Fit all learned transformations on train; resample train only."""
+def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42, include_test: bool = True) -> dict:
+    """Fit and resample train only; optionally omit holdout feature transformation."""
     partitions = split_by_time(raw)
     train = partitions["train"]
     medians = train[NUMERIC].astype(float).replace([np.inf, -np.inf], np.nan).median()
     if medians.isna().any():
         raise ValueError("Training data has an entirely missing numeric column")
-    engineered = {name: engineer_partition(frame, medians) for name, frame in partitions.items()}
+    engineered = {name: engineer_partition(frame, medians) for name, frame in partitions.items()
+                  if include_test or name != "test"}
     encoder = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1)
     encoder.fit(engineered["train"][CATEGORICAL])
     scaler = StandardScaler().fit(engineered["train"][SCALED])
@@ -73,7 +74,7 @@ def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42) -> dict:
         "X_train": x_train, "y_train": y_train,
         "X_train_original": transformed["train"], "y_train_original": labels["train"],
         "X_validation": transformed["validation"], "y_validation": labels["validation"],
-        "X_test": transformed["test"], "y_test": labels["test"],
+        **({"X_test": transformed["test"], "y_test": labels["test"]} if include_test else {}),
         "scaler": scaler, "encoder": encoder, "medians": medians,
         "split_metadata": metadata,
     }

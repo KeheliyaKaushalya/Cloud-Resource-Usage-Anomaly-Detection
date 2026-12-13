@@ -28,7 +28,7 @@ from src.preprocess import preprocess_data
 from src.training_preprocessing import TARGET, split_by_time
 
 
-def fit_isolation_forest(X, y, *, normal_only=True):
+def fit_isolation_forest(X, y, *, normal_only=True, n_estimators=200, contamination=0.1, random_state=42):
     """Fit on original (never resampled) rows, optionally excluding known anomalies.
 
     Filtering happens AFTER causal feature calculation so history is preserved.
@@ -41,7 +41,7 @@ def fit_isolation_forest(X, y, *, normal_only=True):
     reference = X.iloc[np.flatnonzero(labels == 0)] if normal_only else X
     if len(reference) < 2:
         raise ValueError("Isolation Forest needs at least two reference readings")
-    return IsolationForest(n_estimators=200, contamination=0.1, random_state=42,
+    return IsolationForest(n_estimators=n_estimators, contamination=contamination, random_state=random_state,
                            n_jobs=1).fit(reference)
 
 
