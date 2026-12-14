@@ -596,3 +596,61 @@ server error before saving a prediction. Successful explained requests are saved
 once through the normal repository; SHAP attributions themselves are not stored
 or available for historical records. There are no database schema changes.
 Explanations for batches, XGBoost and Isolation Forest are outside this step.
+
+### Optional MLflow experiment tracking
+
+Training and hyperparameter search still publish local candidate directories first.
+Install MLflow only if you want centralized tracking (existing model pins are retained):
+
+```powershell
+python -m pip install -r requirements-mlflow.txt
+python -m pip check
+```
+
+From the repository root, start a local tracking server in a separate terminal:
+
+```powershell
+New-Item -ItemType Directory -Force outputs/leakage_free/mlflow | Out-Null
+mlflow server --backend-store-uri sqlite:///outputs/leakage_free/mlflow/tracking.db --artifacts-destination ./outputs/leakage_free/mlflow/artifacts --host 127.0.0.1 --port 5000
+```
+
+Open http://127.0.0.1:5000. Both the metadata and artifact storage live under
+`outputs/leakage_free/` (ignored by Git). Use the same repository root on restart.
+The server is for local development only; do not expose it publicly.
+
+In another activated terminal, run either pipeline with explicit tracking:
+
+```powershell
+python -m pipelines.model_training --track-mlflow
+python -m pipelines.hyperparameter_search --track-mlflow
+```
+
+Or import an existing completed run **without retraining**:
+
+```powershell
+$run = Get-ChildItem outputs/leakage_free/hyperparameter_search -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'search_report.json') } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+python -m pipelines.experiment_tracking "$($run.FullName)"
+```
+
+Use `MLFLOW_TRACKING_URI` to override the default `http://127.0.0.1:5000` and
+`MLFLOW_EXPERIMENT_NAME` to override `cloud-resource-anomaly-detection`.
+Only point the client at a trusted server: candidate pickles and experiment
+reports are uploaded as artifacts. Raw CSV input and archived test reports are
+not uploaded. Never load a model pickle from an untrusted source.
+
+A training import logs configuration, library versions, dataset and bundle
+fingerprints, validation metrics, thresholds and the four candidate artifacts.
+A search import creates one parent, one child per configuration (fold metrics
+logged at steps 1 and 2), and one candidate-training child. Compare `search.*`
+metrics between trial runs of the same model; `validation.*` metrics describe
+threshold calibration, not independent test performance. The MLflow run times
+are import times, not training times; the original duration/timestamps are in
+candidate metrics and manifests.
+
+Tracking is an explicit post-publication operation. Without `--track-mlflow`,
+no tracking dependency or server is required. If tracking fails, the CLI
+returns nonzero and prints the preserved local directory for a later import.
+Created tracking runs are marked FAILED on error when possible. A failed parent
+may contain successfully imported children; repeating an import creates new runs
+(use the `local_run_id` tag to identify duplicates). Training failures before
+local publication are not tracked. No models are registered or promoted.

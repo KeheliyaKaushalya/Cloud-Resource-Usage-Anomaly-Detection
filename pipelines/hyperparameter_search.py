@@ -136,13 +136,22 @@ def main(argv=None):
     parser.add_argument('--data', type=Path, default=DATA_DIR / 'cloud_dataset.csv')
     parser.add_argument('--output-dir', type=Path, default=SEARCH_DIR)
     parser.add_argument('--random-state', type=int, default=42)
+    parser.add_argument("--track-mlflow", action="store_true", help="Import the completed run into MLflow")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     try:
-        print(run_search(args.data, args.output_dir, random_state=args.random_state))
+        result = run_search(args.data, args.output_dir, random_state=args.random_state)
     except Exception as exc:
         log.error('Hyperparameter search failed: %s', exc)
         return 1
+    print(result)
+    if args.track_mlflow:
+        from pipelines.experiment_tracking import track_or_report
+        try:
+            track_or_report(result)
+        except Exception as exc:
+            log.error("MLflow import failed: %s", exc)
+            return 1
     return 0
 
 
