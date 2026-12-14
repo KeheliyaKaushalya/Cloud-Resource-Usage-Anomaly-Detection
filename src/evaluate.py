@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def _score_partition(bundle, data_path, partition):
     raw_bytes = Path(data_path).read_bytes()
     if hashlib.sha256(raw_bytes.replace(b"\r\n", b"\n")).hexdigest() != bundle["dataset_sha256"]:
         raise ValueError("Dataset fingerprint differs from the serving bundle")
-    raw = split_by_time(pd.read_csv(data_path))[partition]
+    raw = split_by_time(pd.read_csv(BytesIO(raw_bytes)))[partition]
     X = preprocess_data(raw, preprocessor=bundle["preprocessor"])
     y = raw.loc[X.index, TARGET].to_numpy()
     if partition == "validation" and not np.array_equal(y, np.asarray(bundle["y_validation"])):
