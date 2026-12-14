@@ -80,15 +80,21 @@ def test_model_info(client, fake_model):
 
 
 @pytest.mark.parametrize("endpoint", ["/predict", "/predict/batch"])
-def test_model_failure_returns_server_error(client, fake_model, metrics, monkeypatch, endpoint):
+def test_model_failure_returns_server_error(prediction_service, fake_model, metrics, monkeypatch, endpoint, caplog):
     def fail(frame):
         raise RuntimeError("simulated model failure")
 
     monkeypatch.setattr(fake_model, "predict_proba", fail)
     payload = metrics if endpoint == "/predict" else {"metrics": [metrics]}
-    response = client.post(endpoint, json=payload)
+    from fastapi.testclient import TestClient
+    from backend.api import create_app
+    with TestClient(create_app(service_factory=lambda: prediction_service),
+                    raise_server_exceptions=False) as client:
+        response = client.post(endpoint, json=payload)
     assert response.status_code == 500
-    assert isinstance(response.json()["detail"], str)
+    assert response.json() == {"code": "internal_error", "detail": "Internal server error"}
+    assert "simulated model failure" not in response.text
+    assert "simulated model failure" in caplog.text
 
 
 def test_batch_preserves_request_order(client, metrics):

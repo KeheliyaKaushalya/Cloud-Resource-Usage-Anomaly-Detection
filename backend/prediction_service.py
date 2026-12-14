@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import datetime
 import logging
 
+import numpy as np
 import pandas as pd
 
 from src.evaluate import evaluate_bundle
@@ -41,6 +42,10 @@ class PredictionService:
         # Preserve request indices through chronological rolling calculations.
         frame = frame.sort_index()
         probabilities = anomaly_scores(MODEL_NAME, self.model, frame)
+        if (probabilities.shape != (len(readings),)
+                or not np.isfinite(probabilities).all()
+                or np.any((probabilities < 0) | (probabilities > 1))):
+            raise ValueError("Model returned invalid prediction scores")
         predictions = threshold_predictions(probabilities, self.decision_threshold)
         results = [
             {
