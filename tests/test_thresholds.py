@@ -91,15 +91,14 @@ def test_invalid_policy_rejected(bundle):
         validate_policy(dict(bundle, threshold_policy=policy))
 
 
-def test_single_and_batch_use_threshold_not_model_predict(client, fake_model, metrics, monkeypatch):
-    from backend import api
+def test_single_and_batch_use_threshold_not_model_predict(client, fake_model, metrics, monkeypatch, prediction_service):
     def probabilities(frame):
         return np.tile([.55, .45], (len(frame),1))
     def fail(frame):
         raise AssertionError('model default predict must not be used')
     monkeypatch.setattr(fake_model,'predict_proba',probabilities)
     monkeypatch.setattr(fake_model,'predict',fail)
-    monkeypatch.setattr(api,'DECISION_THRESHOLD',.4)
+    monkeypatch.setattr(prediction_service, 'decision_threshold', .4)
     single = client.post('/predict', json=metrics).json()
     batch = client.post('/predict/batch',json={'metrics':[metrics]}).json()['results'][0]
     for result in (single,batch):

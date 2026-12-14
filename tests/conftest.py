@@ -42,19 +42,30 @@ class DeterministicModel:
         return np.column_stack((1 - anomaly, anomaly))
 
 
-@pytest.fixture
-def fake_model(monkeypatch):
-    from backend import api
+@pytest.fixture(scope="session")
+def api_bundle():
+    from src.models import load_serving_bundle
 
-    model = DeterministicModel(api.preprocessor["scaler"])
-    monkeypatch.setattr(api, "model", model)
-    monkeypatch.setattr(api, "FEATURE_ORDER", FEATURE_ORDER.copy())
-    return model
+    return load_serving_bundle()
 
 
 @pytest.fixture
-def client(fake_model):
-    from backend.api import app
+def fake_model(api_bundle):
+    return DeterministicModel(api_bundle["preprocessor"]["scaler"])
 
-    with TestClient(app) as test_client:
+
+@pytest.fixture
+def prediction_service(api_bundle, fake_model):
+    from backend.prediction_service import PredictionService
+
+    service = PredictionService(api_bundle)
+    service.model = fake_model
+    return service
+
+
+@pytest.fixture
+def client(prediction_service):
+    from backend.api import create_app
+
+    with TestClient(create_app(service_factory=lambda: prediction_service)) as test_client:
         yield test_client

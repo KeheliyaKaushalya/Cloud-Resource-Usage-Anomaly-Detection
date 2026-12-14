@@ -1,0 +1,91 @@
+"""Model inference and metadata, without dependencies on FastAPI or HTTP."""
+from copy import deepcopy
+from datetime import datetime
+import logging
+
+import pandas as pd
+
+from src.evaluate import evaluate_bundle
+from src.models import load_serving_bundle
+from src.preprocess import preprocess_data
+from src.thresholds import anomaly_scores, threshold_predictions
+
+logger = logging.getLogger(__name__)
+MODEL_NAME = "Random Forest"
+
+
+class PredictionService:
+    """One matched serving contract per application lifespan.
+
+    Readings and feature frames are local to each invocation; the fitted model
+    and transformations are reused without fitting or mutating their state.
+    """
+
+    def __init__(self, bundle):
+        self.model = bundle["models"][MODEL_NAME]
+        self.preprocessor = bundle["preprocessor"]
+        self.validation_report = evaluate_bundle(bundle)
+        self.decision_threshold = bundle["threshold_policy"]["models"][MODEL_NAME]["threshold"]
+        self.feature_order = list(getattr(self.model, "feature_names_in_", []))
+        self.workload_types = tuple(self.preprocessor["encoder"].categories_[0].tolist())
+
+    @classmethod
+    def load(cls):
+        """Load and validate the trusted repository bundle once at startup."""
+        return cls(load_serving_bundle())
+
+    def _score_readings(self, readings):
+        frame = preprocess_data(pd.DataFrame(readings), preprocessor=self.preprocessor)
+        if self.feature_order:
+            frame = frame[self.feature_order]
+        # Preserve request indices through chronological rolling calculations.
+        frame = frame.sort_index()
+        probabilities = anomaly_scores(MODEL_NAME, self.model, frame)
+        predictions = threshold_predictions(probabilities, self.decision_threshold)
+        results = [
+            {
+                "prediction": int(pred),
+                "anomaly_probability": float(prob),
+                "confidence": float(prob if pred else 1 - prob),
+                "decision_threshold": self.decision_threshold,
+            }
+            for pred, prob in zip(predictions, probabilities)
+        ]
+        return results, frame.columns
+
+    def predict(self, reading):
+        results, columns = self._score_readings([reading])
+        result = results[0]
+        importance = sorted(zip(columns, self.model.feature_importances_),
+                            key=lambda item: item[1], reverse=True)[:5]
+        logger.info("Prediction: %s, Probability: %s", result["prediction"], result["anomaly_probability"])
+        return {
+            **result,
+            "timestamp": datetime.now().isoformat(),
+            "feature_importance": {name: float(value) for name, value in importance},
+        }
+
+    def predict_batch(self, readings):
+        results, _ = self._score_readings(readings)
+        return {
+            "total": len(results),
+            "anomalies_detected": sum(row["prediction"] for row in results),
+            "results": [{"index": i, **row} for i, row in enumerate(results)],
+        }
+
+    def model_info(self):
+        report = self.validation_report
+        return {
+            "model_type": MODEL_NAME,
+            "n_features": len(self.model.feature_importances_),
+            "n_estimators": self.model.n_estimators,
+            "performance": None,
+            "evaluation_status": "validation_only",
+            "validation_metrics": deepcopy(report["models"][MODEL_NAME]["metrics"]),
+            "validation_rows": report["rows"],
+            "validation_anomaly_count": report["anomaly_count"],
+            "validation_decision_rule": report["decision_rule"],
+            "decision_threshold": self.decision_threshold,
+            "workload_types": list(self.workload_types),
+            "unknown_user_code": -1,
+        }

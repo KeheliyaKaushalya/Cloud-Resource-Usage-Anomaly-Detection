@@ -25,7 +25,7 @@ def test_health_check(client):
 @pytest.mark.parametrize("cpu, label, probability, confidence", [
     (85.5, 1, 0.9, 0.9), (45.2, 0, 0.2, 0.8),
 ])
-def test_single_prediction(client, fake_model, metrics, cpu, label, probability, confidence):
+def test_single_prediction(client, fake_model, metrics, cpu, label, probability, confidence, prediction_service):
     metrics["CPU_Usage"] = cpu
     response = client.post("/predict", json=metrics)
     assert response.status_code == 200, response.text
@@ -35,7 +35,7 @@ def test_single_prediction(client, fake_model, metrics, cpu, label, probability,
     assert body["confidence"] == pytest.approx(confidence)
     datetime.fromisoformat(body["timestamp"])
     frame, = fake_model.inputs
-    from backend.api import preprocessor
+    preprocessor = prediction_service.preprocessor
     from src.preprocess import SCALED
     raw = dict(zip(SCALED, preprocessor["scaler"].inverse_transform(frame[SCALED])[0]))
     assert raw["CPU_Usage"] == pytest.approx(cpu)
