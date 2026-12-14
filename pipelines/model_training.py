@@ -80,6 +80,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, default=RUNS_DIR)
     for name, default in asdict(TrainingConfig()).items():
         parser.add_argument("--" + name.replace("_", "-"), type=type(default), default=default)
+    parser.add_argument("--track-mlflow", action="store_true", help="Import the completed run into MLflow")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
@@ -89,6 +90,13 @@ def main(argv=None):
         log.error("Training failed: %s", exc)
         return 1
     print(result)
+    if args.track_mlflow:
+        from pipelines.experiment_tracking import track_or_report
+        try:
+            track_or_report(result)
+        except Exception as exc:
+            log.error("MLflow import failed: %s", exc)
+            return 1
     return 0
 
 
