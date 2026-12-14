@@ -7,6 +7,7 @@ scikit-learn==1.8.0
 xgboost==3.1.3
 imbalanced-learn==0.14.1
 joblib==1.5.3
+shap==0.50.0  # Local Random Forest TreeSHAP (NumPy 2 compatible)
 
 # Visualization and dashboard
 matplotlib>=3.7,<4

@@ -61,19 +61,23 @@ class PredictionService:
             }
             for pred, prob in zip(predictions, probabilities)
         ]
-        return results, frame.columns
+        return results, frame
 
-    def predict(self, reading):
-        results, columns = self._score_readings([reading])
+    def predict(self, reading, *, explain=False):
+        results, frame = self._score_readings([reading])
         result = results[0]
-        importance = sorted(zip(columns, self.model.feature_importances_),
+        importance = sorted(zip(frame.columns, self.model.feature_importances_),
                             key=lambda item: item[1], reverse=True)[:5]
         logger.info("Prediction: %s, Probability: %s", result["prediction"], result["anomaly_probability"])
-        return {
+        response = {
             **result,
             "timestamp": datetime.now().isoformat(),
             "feature_importance": {name: float(value) for name, value in importance},
         }
+        if explain:
+            from backend.explanations import explain_probability
+            response["explanation"] = explain_probability(self.model, frame, result["anomaly_probability"])
+        return response
 
     def predict_batch(self, readings):
         results, _ = self._score_readings(readings)

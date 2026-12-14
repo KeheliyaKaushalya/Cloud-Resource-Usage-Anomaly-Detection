@@ -1,10 +1,11 @@
 """HTTP request and response contracts, independent of model loading."""
 from datetime import datetime, timezone
 import re
+import math
 from typing import Annotated, Literal
 
 import pandas as pd
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from backend.config import MAX_BATCH_SIZE, MAX_IDENTIFIER_LENGTH, MAX_IO_READING
 
@@ -72,9 +73,39 @@ class PredictionResult(BaseModel):
     decision_threshold: FiniteFloat
 
 
+class FeatureContribution(BaseModel):
+    feature: Annotated[str, Field(min_length=1)]
+    transformed_value: FiniteFloat
+    shap_value: FiniteFloat
+
+
+class PredictionExplanation(BaseModel):
+    method: Literal["tree_shap_path_dependent"]
+    baseline_probability: Probability
+    contributions: list[FeatureContribution] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def unique_features(self):
+        names = [item.feature for item in self.contributions]
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate explanation features")
+        return self
+
+
 class PredictionResponse(PredictionResult):
     timestamp: str
     feature_importance: dict[str, FiniteFloat]
+    explanation: PredictionExplanation | None = None
+
+    @model_validator(mode="after")
+    def check_explanation(self):
+        if self.explanation is not None:
+            explanation = self.explanation
+            total = math.fsum(item.shap_value for item in explanation.contributions)
+            if not math.isclose(explanation.baseline_probability + total,
+                                self.anomaly_probability, abs_tol=1e-6, rel_tol=0):
+                raise ValueError("Explanation does not reconstruct anomaly probability")
+        return self
 
 
 class BatchPredictionItem(PredictionResult):

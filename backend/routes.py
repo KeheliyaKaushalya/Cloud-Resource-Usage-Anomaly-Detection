@@ -54,11 +54,16 @@ async def health_check():
 
 # Synchronous handlers let FastAPI dispatch blocking pandas/model work to its
 # worker thread pool rather than running it directly on the async event loop.
-@router.post("/predict", response_model=PredictionResponse, responses=PREDICTION_RESPONSES)
-def predict(metrics: CloudMetrics, service: Service, repository: Repository, response: Response):
+@router.post("/predict", response_model=PredictionResponse, response_model_exclude_unset=True,
+             responses=PREDICTION_RESPONSES)
+def predict(metrics: CloudMetrics, service: Service, repository: Repository, response: Response,
+            explain: Annotated[bool, Query(description="Include local TreeSHAP contributions")] = False):
     validate_readings([metrics], service)
     reading = metrics.model_dump()
-    result = PredictionResponse.model_validate(service.predict(reading))
+    result = PredictionResponse.model_validate(service.predict(reading, explain=True)
+                                               if explain else service.predict(reading))
+    if explain and result.explanation is None:
+        raise ValueError("Requested explanation is missing")
     request_id = repository.save_request([reading], [result.model_dump()], model_name=MODEL_NAME,
                                          bundle_sha256=service.bundle_sha256)
     response.headers["X-Prediction-Request-ID"] = request_id
