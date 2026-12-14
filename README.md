@@ -9,7 +9,7 @@ The project is currently a research and application prototype. Its existing mode
 - Exploratory data analysis, class distribution analysis, correlation analysis and resource usage visualizations.
 - Feature engineering, categorical encoding, scaling and class imbalance handling.
 - Random Forest, XGBoost and Isolation Forest model experiments.
-- Streamlit dashboard for dataset exploration, preprocessing summaries, model comparison and simulated single-reading predictions.
+- Streamlit dashboard for dataset exploration, preprocessing summaries, model comparison and simulated single-reading predictions through FastAPI and persisted prediction history.
 - FastAPI endpoints for single and batch Random Forest predictions, health checks and model information.
 - SQLAlchemy prediction history with transactional persistence, plus legacy model metrics and data quality tables.
 - Centralized filesystem paths, separate dependency groups and automated API, input and portability tests.
@@ -22,7 +22,8 @@ flowchart TD
     A[Cloud usage dataset] --> B[Chronological split and fitted preprocessing]
     B --> C[Serving bundle build and validation]
     C --> D[Matched serving bundle]
-    D --> E[Streamlit dashboard]
+    D --> E[Streamlit offline model comparison]
+    J[Streamlit live prediction and history] --> F
     D --> F[FastAPI prediction service]
     G[Airflow prototype] -. planned integration .-> F
     F --> H[(Prediction history database)]
@@ -30,7 +31,7 @@ flowchart TD
     F -. planned instrumentation .-> I[Prometheus / Grafana]
 ```
 
-The dashboard and API load the same serving bundle and apply the same fitted preprocessing. Dashed connections indicate incomplete or planned integrations, not a verified deployed system.
+Live predictions and history are served by FastAPI; only the offline Model Results page reads the local research bundle. Dashed connections indicate incomplete or planned integrations, not a verified deployed system.
 
 ## Dataset
 
@@ -174,9 +175,21 @@ Open <http://localhost:8501>.
 | EDA | Dataset preview, distributions, correlations and feature exploration |
 | Preprocessing | Existing transformation workflow and saved outputs |
 | Model Results | Validation metrics, confusion matrices, ROC and precision–recall curves, CSV export |
-| Live Prediction | Simulate input readings and compare predictions from the three models |
+| Live Prediction | Submit a simulated reading to the active FastAPI model and see the committed request ID |
+| Prediction History | Filter, page through and inspect committed prediction records |
 
-Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Choose a dataset timestamp for the simulated reading. The shared feature adapter computes ratios, hour, day of week and single-reading rolling statistics, then uses the same training-fitted encoder and numerical scaler as the API. No preceding readings are available, so rolling means equal the current values and rolling standard deviation is zero. The models are experimental and not validated for operational decisions.
+Live Prediction is an interactive demonstration, not a live connection to cloud infrastructure. Start FastAPI in a separate terminal before using Live Prediction or Prediction History. The dashboard uses `dashboard/api_client.py` for HTTP requests; it does not perform local inference or write directly to SQLite. FastAPI currently serves Random Forest. XGBoost and Isolation Forest remain in the offline Model Results comparison, which reads the local research artifact and does not claim to identify the running backend version. No unvalidated ensemble vote is shown in live prediction.
+
+Set `API_BASE_URL` in the **dashboard process environment** if the API uses a different origin (default `http://127.0.0.1:8000`). For example, in PowerShell:
+
+```powershell
+$env:API_BASE_URL = "http://127.0.0.1:8000"
+python -m streamlit run app.py
+```
+
+The API client uses bounded connect/read timeouts, rejects incompatible responses and never automatically retries a prediction POST. After a timeout or ambiguous failure, check history before submitting again: the server might already have committed the prediction. Successful submissions require the `X-Prediction-Request-ID` header. Changing widgets does not submit predictions; use the form button explicitly. History uses the backend's cursor pagination and filters; page counts are not global totals. Use Search / refresh to fetch the latest records, and the detail lookup to inspect model provenance and raw readings. Previously loaded results are labeled as such. The API remains unauthenticated; use only trusted local/private deployments. CSV prediction and export are a separate step.
+
+Single readings lack preceding rolling history; rolling means equal the current observation and rolling standard deviation is zero. The models are experimental and not validated for operational decisions.
 
 ### FastAPI backend
 
@@ -322,8 +335,7 @@ History timestamps serialize as UTC, and batch rows can be reconstructed in requ
 using `request_index`. The repository uses indexed, parameterized queries.
 
 The database is an inference audit history, not a feature store; it does not change
-model inputs, rolling windows or thresholds. Streamlit still predicts directly until
-its API integration step; only requests reaching FastAPI are stored. The prototype
+model inputs, rolling windows or thresholds. Streamlit live predictions now reach FastAPI and are stored through this repository; offline Model Results does not generate prediction events. The prototype
 Airflow store task is not integrated with this history yet. No retention/deletion,
 user authorization, public deployment controls or backup policy have been added.
 History contains user identifiers and raw telemetry; run the API locally and do not
@@ -427,13 +439,13 @@ See [test metrics CSV](reports/test_metrics.csv) and [full test report JSON](rep
 python -m src.evaluate --partition test
 ```
 
-Do not use this test report to select future hyperparameters, model configurations or thresholds. The holdout has now been opened; subsequent development needs a new independent test dataset for a fresh unbiased assessment. The existing dataset covers just one day and the same ten users; potential label-rule shortcuts, distribution shifts, unseen users and single-reading inference without rolling history remain unvalidated. The dashboard's majority vote is illustrative, not an evaluated ensemble.
+Do not use this test report to select future hyperparameters, model configurations or thresholds. The holdout has now been opened; subsequent development needs a new independent test dataset for a fresh unbiased assessment. The existing dataset covers just one day and the same ten users; potential label-rule shortcuts, distribution shifts, unseen users and single-reading inference without rolling history remain unvalidated. The previous illustrative dashboard majority vote has been removed from live prediction; no evaluated ensemble is deployed.
 
 ## Shared feature engineering
 
 `src/feature_engineering.py` defines the common ordered 13-feature schema, resource ratios, time features and rolling statistics. Both timestamp spellings (`Timestamp` and `timestamp`) are supported, but callers must provide exactly one. The function is stateless: it uses only the supplied readings and returns rows in chronological order with their original indices.
 
-Training, FastAPI and Streamlit now use `TRAINING_PROFILE`: five-reading causal rolling windows per user and ratio epsilon `1e-5`. `src/preprocess.py` applies the same training-fitted medians, ordinal encoder and numerical-only scaler in both training and inference. Unknown category codes are -1; API workload validation intentionally rejects unsupported workload values before transformation. No fitting or resampling happens at inference time. Single readings lack history, so rolling means use the current observation and rolling standard deviation is zero. Legacy profiles are retained only as historical definitions, not used for active serving.
+Training and FastAPI inference use `TRAINING_PROFILE`; Streamlit delegates live inference to FastAPI: five-reading causal rolling windows per user and ratio epsilon `1e-5`. `src/preprocess.py` applies the same training-fitted medians, ordinal encoder and numerical-only scaler in both training and inference. Unknown category codes are -1; API workload validation intentionally rejects unsupported workload values before transformation. No fitting or resampling happens at inference time. Single readings lack history, so rolling means use the current observation and rolling standard deviation is zero. Legacy profiles are retained only as historical definitions, not used for active serving.
 
 The bundle stores a dataset fingerprint (line-ending normalized), library versions and the ordered feature contract. It is a matched artifact, not yet a full model registry. The old artifacts and their inconsistent serialized library versions are preserved for historical reference.
 
@@ -476,6 +488,7 @@ To evaluate a candidate again, use `python -m src.evaluate --bundle <candidate-p
 ```text
 Cloud-Resource-Usage-Anomaly-Detection/
 ├── app.py                     # Streamlit dashboard
+├── dashboard/                 # HTTP client, live prediction and history UI
 ├── backend/
 │   ├── api.py                  # App factory and model lifecycle
 │   ├── schemas.py              # HTTP request and response contracts
