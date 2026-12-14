@@ -78,3 +78,9 @@ def isolate_prediction_database(monkeypatch, tmp_path):
 
     url = URL.create("sqlite", database=str(tmp_path / "test_predictions.sqlite3"))
     monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+
+
+@pytest.fixture(autouse=True)
+def isolate_serving_registry(monkeypatch):
+    """Tests never serve from an operator-configured registry by accident."""
+    monkeypatch.delenv("MODEL_REGISTRY_PATH", raising=False)

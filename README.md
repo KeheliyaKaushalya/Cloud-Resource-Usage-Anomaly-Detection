@@ -654,3 +654,87 @@ Created tracking runs are marked FAILED on error when possible. A failed parent
 may contain successfully imported children; repeating an import creates new runs
 (use the `local_run_id` tag to identify duplicates). Training failures before
 local publication are not tracked. No models are registered or promoted.
+
+### Local model version registry and controlled promotion
+
+The optional local registry complements MLflow tracking; it is not the MLflow
+Model Registry and requires no tracking server or new dependency. The exact
+trusted bundle bytes are stored once per SHA-256 version in SQLite, along with
+candidate manifest provenance (including the local run ID and bundle hash used
+in MLflow tags). The active pointer and deployment audit event change in a single
+transaction. The repository's original `outputs/serving_bundle.pkl` and archived
+test reports are never overwritten. Do not import untrusted pickles: checksums
+verify integrity, not authenticity or safety.
+
+Initialize once from the repository baseline, and register a completed candidate
+(the directory containing `manifest.json`, not the search parent):
+
+```powershell
+python -m pipelines.model_registry init
+$search = Get-ChildItem outputs/leakage_free/hyperparameter_search -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'search_report.json') } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$report = Get-Content (Join-Path $search.FullName 'search_report.json') -Raw | ConvertFrom-Json
+$candidate = Join-Path $search.FullName $report.candidate_path
+$registered = python -m pipelines.model_registry register "$candidate" | ConvertFrom-Json
+$version = $registered.version
+python -m pipelines.model_registry status
+$comparison = python -m pipelines.model_registry compare $version | ConvertFrom-Json
+$comparison.checks | ConvertTo-Json -Depth 5
+$comparison.eligible
+```
+
+A candidate is registered only after its manifest, file checksums, fitted
+contract and validation dataset fingerprint are checked. Registration does not
+promote anything. Identical bundle bytes reuse the same version. Comparison
+recomputes frozen-policy metrics for all three models on the same original
+validation partition, without fitting or scoring the holdout. The gate requires
+no regression in Random Forest F1, recall or average precision (floating-point
+ tolerance 1e-12), because Random Forest is the only served model. Other model
+metrics are descriptive. These are calibration-partition guardrails, not fresh
+independent test evidence. Review the full comparison and fresh external
+validation before a real production deployment.
+
+If eligible and explicitly approved, promote using the reviewed active version:
+
+```powershell
+python -m pipelines.model_registry promote $version --expected-active $comparison.active_version --reason "Reviewed validation metrics for local deployment"
+python -m pipelines.model_registry history
+```
+
+The command repeats the gate under a write transaction and rejects stale active
+versions. A failed audit insert rolls back the pointer. No automatic promotion,
+remote management endpoint or override is provided. The registry lives at
+`outputs/leakage_free/model_registry/registry.sqlite3` (Git ignored). CLI
+`--registry` and `--data` options go before the subcommand.
+
+**Opt in to serving:** set the registry path in the FastAPI terminal and start
+(or stop and restart) Uvicorn. Without this environment variable, the original
+tracked serving artifact remains the default.
+
+```powershell
+$env:MODEL_REGISTRY_PATH = (Resolve-Path outputs/leakage_free/model_registry/registry.sqlite3).Path
+python -m uvicorn backend.api:app --reload
+```
+
+`GET /model/info` reports the loaded `bundle_sha256` and `model_source`.
+Prediction history continues to record the exact loaded artifact's SHA-256.
+A running process holds its version until restart; all workers must be restarted
+for a coordinated deployment. A missing or corrupt configured registry prevents
+startup rather than silently falling back. Offline notebook/model-results tools
+still use their explicit local research artifacts.
+
+Roll back to the immediately preceding active version (a second rollback can
+reverse the first). This checks the target bundle and changes the pointer and
+audit event atomically. Restart FastAPI again afterward:
+
+```powershell
+$current = (python -m pipelines.model_registry status | ConvertFrom-Json).active_version
+python -m pipelines.model_registry rollback --expected-active $current --reason "Restore previous deployment"
+```
+
+To opt out of registry serving, remove `MODEL_REGISTRY_PATH` and restart;
+this does not mutate the registry or erase its history. Restrict filesystem
+access and back up the SQLite registry with SQLite's backup API or while stopped.
+The audit reason is operator-supplied, not an authenticated identity. This is a
+local single-host workflow, not a distributed deployment service, and the
+registry does not synchronize MLflow aliases, perform canary deployment or
+provide automatic model retirement.
