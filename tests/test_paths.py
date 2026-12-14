@@ -1,6 +1,5 @@
 """Regression tests for working-directory-independent file paths."""
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -15,14 +14,13 @@ def test_project_files_resolve_from_other_directory(monkeypatch, tmp_path):
     assert (OUTPUTS_DIR / "preprocessed_data.pkl").is_file()
     from src.models import load_model
     from backend.api import load_artifacts
-    from backend.database import engine
+    from backend.database import default_database_url
 
     assert hasattr(load_model(), "predict")
     model, preprocessing = load_artifacts()
     assert hasattr(model, "predict")
     assert "scaler" in preprocessing
-    if not os.getenv("DATABASE_URL"):
-        assert Path(engine.url.database) == PROJECT_ROOT / "anomaly_db.sqlite3"
+    assert Path(default_database_url().database) == PROJECT_ROOT / "anomaly_db.sqlite3"
 
 
 @pytest.mark.parametrize("notebook", sorted((PROJECT_ROOT / "notebooks").glob("0*.ipynb")))

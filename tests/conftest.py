@@ -69,3 +69,12 @@ def client(prediction_service):
 
     with TestClient(create_app(service_factory=lambda: prediction_service)) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def isolate_prediction_database(monkeypatch, tmp_path):
+    """Never let HTTP tests create or modify the user's configured database."""
+    from sqlalchemy.engine import URL
+
+    url = URL.create("sqlite", database=str(tmp_path / "test_predictions.sqlite3"))
+    monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))

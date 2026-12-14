@@ -4,14 +4,23 @@ import re
 from typing import Annotated, Literal
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from backend.config import MAX_BATCH_SIZE, MAX_IDENTIFIER_LENGTH, MAX_IO_READING
 
 Percentage = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=100)]
 IOReading = Annotated[float, Field(strict=True, allow_inf_nan=False, ge=0, le=MAX_IO_READING)]
+def reject_control_characters(value):
+    if any(ord(char) < 32 or 127 <= ord(char) <= 159
+           or 0xD800 <= ord(char) <= 0xDFFF for char in value):
+        raise ValueError("must not contain control characters or invalid Unicode")
+    return value
+
+
 Identifier = Annotated[str, StringConstraints(strict=True, strip_whitespace=True,
-                                              min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]
+                                              min_length=1, max_length=MAX_IDENTIFIER_LENGTH),
+                       AfterValidator(reject_control_characters)]
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 Probability = Annotated[float, Field(allow_inf_nan=False, ge=0, le=1)]
 # Require a complete timestamp; do not let numbers become Unix epoch timestamps.
 TIMESTAMP_PATTERN = re.compile(
@@ -49,13 +58,6 @@ class CloudMetrics(BaseModel):
             raise ValueError("invalid or out-of-range timestamp") from None
         return parsed
 
-    @field_validator("User_ID", "Workload_Type")
-    @classmethod
-    def reject_control_characters(cls, value):
-        if any(ord(char) < 32 or 127 <= ord(char) <= 159
-               or 0xD800 <= ord(char) <= 0xDFFF for char in value):
-            raise ValueError("must not contain control characters or invalid Unicode")
-        return value
 
 
 class BatchMetrics(BaseModel):
@@ -67,12 +69,12 @@ class PredictionResult(BaseModel):
     prediction: Literal[0, 1]
     anomaly_probability: Probability
     confidence: Probability
-    decision_threshold: float
+    decision_threshold: FiniteFloat
 
 
 class PredictionResponse(PredictionResult):
     timestamp: str
-    feature_importance: dict[str, float]
+    feature_importance: dict[str, FiniteFloat]
 
 
 class BatchPredictionItem(PredictionResult):
@@ -99,3 +101,32 @@ class ValidationErrorResponse(BaseModel):
 class ErrorResponse(BaseModel):
     code: str
     detail: str
+
+
+class PredictionHistoryItem(PredictionResult):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    request_id: str
+    request_index: int
+    reading_timestamp: datetime
+    recorded_at: datetime
+    cpu_usage: float
+    memory_usage: float
+    disk_io: float
+    network_io: float
+    workload_type: str
+    user_id: str
+    model_name: str
+    bundle_sha256: str | None
+
+    @field_validator("reading_timestamp", "recorded_at")
+    @classmethod
+    def utc_timestamp(cls, value):
+        return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None
+                else value.astimezone(timezone.utc))
+
+
+class PredictionHistoryPage(BaseModel):
+    items: list[PredictionHistoryItem]
+    next_before_id: int | None
