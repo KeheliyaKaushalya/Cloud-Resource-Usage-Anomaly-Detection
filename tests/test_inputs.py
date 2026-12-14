@@ -54,14 +54,10 @@ def test_invalid_batch_member(client, fake_model, metrics):
     assert fake_model.inputs == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Known defect: timestamp strings are parsed after request validation")
 def test_invalid_timestamp_is_client_error(client, metrics):
     metrics["timestamp"] = "not-a-timestamp"
     assert client.post("/predict", json=metrics).status_code == 422
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Known defect: empty batches are accepted by the request schema")
 def test_empty_batch_is_client_error(client):
     assert client.post("/predict/batch", json={"metrics": []}).status_code == 422

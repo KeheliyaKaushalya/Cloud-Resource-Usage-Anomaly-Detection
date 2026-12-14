@@ -114,7 +114,8 @@ def test_workload_validation_uses_app_service(client, prediction_service, fake_m
 
 def test_invalid_batch_workloads_report_all_member_indices(client, fake_model, metrics):
     response = client.post("/predict/batch", json={"metrics": [
-        metrics, dict(metrics, Workload_Type="Unknown"), dict(metrics, Workload_Type="Other")
+        metrics, dict(metrics, Workload_Type="Unknown", timestamp="2026-04-27T10:31:00"),
+        dict(metrics, Workload_Type="Other", timestamp="2026-04-27T10:32:00")
     ]})
     assert response.status_code == 422
     assert [err["loc"] for err in response.json()["detail"]] == [

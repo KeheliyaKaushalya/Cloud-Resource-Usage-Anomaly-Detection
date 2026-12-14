@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
+from backend.config import cors_origins
+from backend.errors import install_error_handlers
 from backend.prediction_service import PredictionService
 from backend.routes import router
 from src.models import load_serving_bundle
@@ -22,12 +24,13 @@ def create_app(*, service_factory: Callable[[], PredictionService] = PredictionS
             del application.state.prediction_service
 
     application = FastAPI(title="Cloud Anomaly Detection API", version="1.0.0", lifespan=lifespan)
+    install_error_handlers(application)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=list(cors_origins()),
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "Authorization"],
     )
     application.include_router(router)
     return application

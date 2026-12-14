@@ -220,8 +220,10 @@ the trusted serving bundle is missing or incompatible; successful startup reuses
 the fitted model, preprocessing and validation metadata until shutdown. Restart
 the application after a deliberate artifact replacement.
 
-- `backend/schemas.py` defines the HTTP request and response contracts, including typed batch responses.
-- `backend/routes.py` maps HTTP requests to service calls and checks workload categories against the loaded model. Static request validation runs first; model-dependent workload errors retain their single/batch 422 field locations.
+- `backend/schemas.py` defines validated HTTP request and response contracts, including typed batch responses and documented limits.
+- `backend/routes.py` maps HTTP requests to service calls, checks workload categories against the loaded model and rejects duplicate user/timestamp pairs. Static request validation runs first; model-dependent errors retain their single/batch 422 field locations.
+- `backend/errors.py` centralizes safe HTTP error responses and internal exception logging.
+- `backend/config.py` defines safety limits and the explicit browser CORS allowlist.
 - `backend/dependencies.py` retrieves the application-owned service from request state.
 - `backend/prediction_service.py` shares scoring between single and batch inference, preserves request order and exposes model metadata without importing FastAPI.
 
@@ -231,9 +233,35 @@ process loads its own bundle. No request-specific feature history is retained.
 Tests can create independent apps with `create_app(service_factory=...)` instead of
 mutating module-level model globals. Use `TestClient` as a context manager to run
 the lifespan. Endpoint paths, successful JSON fields and decision policy are unchanged.
-Invalid timestamp and empty batch handling, detailed internal error responses and
-permissive CORS are intentionally left for subsequent API hardening; do not expose
-this API publicly as configured.
+
+#### Request validation and error handling
+
+- CPU and memory percentages must be finite JSON numbers from 0 through 100.
+- Disk and network I/O must be finite JSON numbers from 0 through `1e12` (inclusive). The upper bound is a generous numerical safety guard, not a calibrated physical capacity limit. Negative readings, numeric strings, booleans and NaN/infinity are rejected.
+- Identifiers must be strings of 1–128 characters after trimming, without embedded control characters or invalid Unicode. Workloads must belong to the fitted encoder's accepted categories; new users still receive the unknown-user code. Unexpected JSON fields are rejected.
+- `timestamp` requires a full ISO 8601 date and time with seconds, optional fractional seconds (up to six digits) and optional `Z` or numeric offset. A space separator is also accepted. Naive timestamps are interpreted as UTC; offset-aware values are converted to UTC before extracting hour and weekday. The training dataset's naive clock is unchanged; its original timezone is not documented. Timestamps must fit pandas' nanosecond range.
+- Batches must contain 1–1,000 readings. Two readings for the same trimmed user ID and normalized instant are ambiguous and rejected. Different users can share a timestamp. The entire batch is validated before inference; invalid batches produce no partial results.
+- Invalid bodies and fields return HTTP 422 with a stable `code` and field locations. The validation response omits raw input values and exception context. For example:
+
+```json
+{
+  "code": "validation_error",
+  "detail": [
+    {"loc": ["body", "timestamp"], "msg": "Value error, invalid or out-of-range timestamp", "type": "value_error"}
+  ]
+}
+```
+
+Unexpected inference/application errors are logged server-side and return HTTP 500 with `{"code": "internal_error", "detail": "Internal server error"}` rather than exception details. Invalid model probabilities or score counts fail safely. HTTP 404 and 405 also have a stable `code` and preserve the HTTP status and protocol headers. FastAPI's OpenAPI schema documents the prediction error response contracts and input limits. Framework-level CORS preflight failures retain their normal HTTP behavior.
+
+Browser cross-origin access defaults to `http://localhost:8501` and `http://127.0.0.1:8501`. Set `API_CORS_ORIGINS` to a comma-separated list of explicit origins before startup to allow another browser frontend. An empty value disables cross-origin access; wildcard origins are rejected and cross-origin credentials are disabled. For example, in PowerShell:
+
+```powershell
+$env:API_CORS_ORIGINS = "http://localhost:8501,http://localhost:3000"
+python -m uvicorn backend.api:app --reload
+```
+
+Successful response fields and the trained model/threshold are unchanged. The stricter HTTP input rules intentionally reject some requests previously accepted; offline training data and preprocessing are unchanged. The historical dataset contains negative values and out-of-range CPU readings; the API validation is not retroactive data cleaning. The API has no authentication, rate limiting, request-byte limit or production gateway, and CORS is not an access-control mechanism for non-browser clients. Do not expose it publicly as configured.
 
 ### Optional database initialization
 
@@ -254,7 +282,7 @@ python -m pytest -v
 
 For notebook development and optional coverage tooling, use `requirements-dev.txt` instead.
 
-The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. Invalid timestamp and empty batch handling remain strict expected failures; batch ordering is now fixed. Tests do not establish model accuracy or production readiness.
+The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. Invalid timestamps and empty batches are now rejected with 422, batch ordering is fixed, and no expected failures remain. The HTTP hardening suite covers numeric limits, malformed JSON, timestamp normalization, identifier validation, batch bounds, duplicate readings, error sanitization and CORS. Tests do not establish model accuracy or production readiness.
 
 ## Notebook development
 
