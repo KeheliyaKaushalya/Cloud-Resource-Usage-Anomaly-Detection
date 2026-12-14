@@ -44,7 +44,15 @@ def engineer_partition(partition: pd.DataFrame, medians: pd.Series) -> pd.DataFr
 
 def prepare_training_data(raw: pd.DataFrame, *, random_state: int = 42, include_test: bool = True) -> dict:
     """Fit and resample train only; optionally omit holdout feature transformation."""
-    partitions = split_by_time(raw)
+    return prepare_partitions(split_by_time(raw), random_state=random_state, include_test=include_test)
+
+
+def prepare_partitions(partitions: dict[str, pd.DataFrame], *, random_state: int = 42,
+                       include_test: bool = False) -> dict:
+    """Fit transforms and SMOTENC independently for a chronological train/validation pair.
+
+    Callers supply disjoint, ordered timestamp groups; no fitted state is shared.
+    """
     train = partitions["train"]
     medians = train[NUMERIC].astype(float).replace([np.inf, -np.inf], np.nan).median()
     if medians.isna().any():

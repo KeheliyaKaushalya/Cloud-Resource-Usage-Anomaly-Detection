@@ -28,8 +28,12 @@ def run_training(data_path=DATA_DIR / "cloud_dataset.csv", output_dir=RUNS_DIR,
 
     Reports describe validation only. No promotion or holdout scoring occurs.
     """
+    return run_training_snapshot(ingest_training_data(data_path), output_dir, config)
+
+
+def run_training_snapshot(source, output_dir=RUNS_DIR, config: TrainingConfig = TrainingConfig()) -> Path:
+    """Train the already validated snapshot; avoid rereading a changing CSV."""
     started = datetime.now(timezone.utc)
-    source = ingest_training_data(data_path)
     log.info("Validated %d input rows; dataset SHA-256 %s", source.quality["input_rows"], source.sha256)
     if any(source.quality["negative_numeric"].values()) or any(source.quality["percentage_above_100"].values()):
         log.warning("Physical range violations found; preserved as supplied (see manifest)")

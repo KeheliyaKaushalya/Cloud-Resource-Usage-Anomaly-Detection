@@ -479,9 +479,19 @@ Every successful run writes a unique directory under the ignored `outputs/leakag
 └── manifest.json            # configuration, provenance, data quality and file hashes
 ```
 
-The run validates the serialized bundle before publication. Files are staged in a temporary sibling directory and renamed together when complete. Ordinary failures return a nonzero CLI exit status, log the error and remove staging files; abrupt process termination can leave a hidden staging directory. No successful run replaces `outputs/serving_bundle.pkl` or the archived `reports/test_report.json`. No automatic model promotion, hyperparameter search or Airflow scheduling is implemented yet.
+The run validates the serialized bundle before publication. Files are staged in a temporary sibling directory and renamed together when complete. Ordinary failures return a nonzero CLI exit status, log the error and remove staging files; abrupt process termination can leave a hidden staging directory. No successful run replaces `outputs/serving_bundle.pkl` or the archived `reports/test_report.json`. No automatic model promotion or Airflow scheduling is implemented yet. Hyperparameter search is a separate candidate workflow described below.
 
 To evaluate a candidate again, use `python -m src.evaluate --bundle <candidate-path> --data <original-csv>`. The artifact must come from a trusted source; joblib deserialization is not safe for untrusted files. Review the manifest and validation report before any separate deployment decision.
+
+## Chronological hyperparameter search
+
+Run `python -m pipelines.hyperparameter_search` from the repository root (optionally `--data`, `--output-dir`, or `--random-state`). The fixed, bounded search evaluates 11 configurations (four Random Forest, four XGBoost and three Isolation Forest) across two expanding chronological folds **inside the original 70% training partition only**. Each fold independently fits preprocessing and training-only SMOTENC; Isolation Forest still fits known-normal original rows. Folds preserve timestamp groups and reject single-class evaluation populations. The objective is mean fold average precision, with the reference configuration first on exact ties. Contamination remains fixed because changing the score offset does not improve ranking. This is a limited parameter grid, not exhaustive optimization.
+
+For the current dataset, fold 1 trains on 5,040 rows and validates on 2,520; fold 2 trains on 7,560 and validates on the next 2,520. The selected configurations are then fitted on the original 10,080 training rows using the existing candidate pipeline. The original validation rows (2,160) calibrate thresholds and yield descriptive metrics; these are not independent test results. The previously opened test partition is never feature-transformed or scored. A new independent dataset is needed before deployment or claims of improved generalization.
+
+Default seed 42 experiment (mean inner-fold average precision): Random Forest 1.000000 (all tied; retain 200 trees, depth 15), XGBoost 0.999769356 (100 trees, depth 3, learning rate 0.1; reference 0.999768882), Isolation Forest 0.881279 (100 trees; reference 0.807791). These are measured search-fold scores, not generalization estimates. On the original validation partition, the selected candidate's Isolation Forest F1 is 0.805 (59 false positives, 19 false negatives), versus the active model's 0.7739. This comparison is descriptive, with thresholds calibrated on that same partition.
+
+Each completed search publishes a unique directory under ignored `outputs/leakage_free/hyperparameter_search/` with `search_trials.csv`, `search_report.json` (fold boundaries, per-trial scores, selected configuration, checksums and dataset provenance), and a `candidate/<training-run-id>/` directory containing the usual bundle, validation reports and manifest. The search and candidate use the same validated CSV snapshot. Failures leave no completed search directory. The active serving bundle and archived test reports are not changed; no promotion happens automatically.
 
 ## Repository structure
 
@@ -508,7 +518,8 @@ Cloud-Resource-Usage-Anomaly-Detection/
 ├── pipelines/
 │   ├── airflow_dag.py          # Prototype orchestration
 │   ├── data_ingestion.py       # Labeled CSV ingestion and quality checks
-│   └── model_training.py       # Automated candidate training CLI
+│   ├── model_training.py       # Automated candidate training CLI
+│   └── hyperparameter_search.py # Chronological candidate search CLI
 ├── src/
 │   ├── paths.py                # Shared project paths
 │   ├── feature_engineering.py  # Shared feature schema and calculation profiles

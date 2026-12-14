@@ -47,24 +47,32 @@ class TrainingConfig:
             raise ValueError("if_contamination must be in (0, 0.5]")
 
 
+def fit_model(name, data, config: TrainingConfig):
+    """Fit one model with the same training contract used by candidate builds."""
+    if name == "Random Forest":
+        model = RandomForestClassifier(n_estimators=config.rf_estimators, max_depth=config.rf_max_depth,
+                                       random_state=config.random_state, n_jobs=1)
+    elif name == "XGBoost":
+        model = XGBClassifier(n_estimators=config.xgb_estimators, max_depth=config.xgb_max_depth,
+                              learning_rate=config.xgb_learning_rate, random_state=config.random_state,
+                              n_jobs=1, verbosity=0)
+    elif name == "Isolation Forest":
+        return fit_isolation_forest(data["X_train_original"], data["y_train_original"],
+                                    n_estimators=config.if_estimators,
+                                    contamination=config.if_contamination,
+                                    random_state=config.random_state)
+    else:
+        raise ValueError(f"Unknown model: {name}")
+    return model.fit(data["X_train"], data["y_train"])
+
+
 def train_bundle(source: TrainingInput, config: TrainingConfig = TrainingConfig()):
     """Fit on train, score validation and freeze policy; never transform test features."""
     data = prepare_training_data(source.frame, random_state=config.random_state, include_test=False)
-    models = {
-        "Random Forest": RandomForestClassifier(n_estimators=config.rf_estimators, max_depth=config.rf_max_depth,
-                                                  random_state=config.random_state, n_jobs=1),
-        "XGBoost": XGBClassifier(n_estimators=config.xgb_estimators, max_depth=config.xgb_max_depth,
-                                  learning_rate=config.xgb_learning_rate, random_state=config.random_state,
-                                  n_jobs=1, verbosity=0),
-        "Isolation Forest": fit_isolation_forest(data["X_train_original"], data["y_train_original"],
-                                                n_estimators=config.if_estimators,
-                                                contamination=config.if_contamination,
-                                                random_state=config.random_state),
-    }
+    models = {name: fit_model(name, data, config) for name in
+              ("Random Forest", "XGBoost", "Isolation Forest")}
     results = {}
     for name, model in models.items():
-        if name != "Isolation Forest":
-            model.fit(data["X_train"], data["y_train"])
         X = data["X_validation"]
         predictions = model.predict(X)
         if name == "Isolation Forest":
