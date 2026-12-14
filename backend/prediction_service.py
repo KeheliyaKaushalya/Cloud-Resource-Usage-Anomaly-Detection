@@ -1,5 +1,7 @@
 """Model inference and metadata, without dependencies on FastAPI or HTTP."""
 from copy import deepcopy
+import hashlib
+from io import BytesIO
 from datetime import datetime
 import logging
 
@@ -7,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from src.evaluate import evaluate_bundle
-from src.models import load_serving_bundle
+from src.models import SERVING_PATH, load_serving_bundle
 from src.preprocess import preprocess_data
 from src.thresholds import anomaly_scores, threshold_predictions
 
@@ -22,7 +24,8 @@ class PredictionService:
     and transformations are reused without fitting or mutating their state.
     """
 
-    def __init__(self, bundle):
+    def __init__(self, bundle, *, bundle_sha256=None):
+        self.bundle_sha256 = bundle_sha256
         self.model = bundle["models"][MODEL_NAME]
         self.preprocessor = bundle["preprocessor"]
         self.validation_report = evaluate_bundle(bundle)
@@ -33,7 +36,9 @@ class PredictionService:
     @classmethod
     def load(cls):
         """Load and validate the trusted repository bundle once at startup."""
-        return cls(load_serving_bundle())
+        # Hash the exact bytes being deserialized, not a separately read file.
+        raw = SERVING_PATH.read_bytes()
+        return cls(load_serving_bundle(BytesIO(raw)), bundle_sha256=hashlib.sha256(raw).hexdigest())
 
     def _score_readings(self, readings):
         frame = preprocess_data(pd.DataFrame(readings), preprocessor=self.preprocessor)

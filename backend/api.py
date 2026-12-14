@@ -4,24 +4,38 @@ from typing import Callable
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.engine import URL
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import cors_origins
+from backend.database import Database, configured_database_url
+from backend.prediction_repository import PredictionRepository
 from backend.errors import install_error_handlers
 from backend.prediction_service import PredictionService
 from backend.routes import router
 from src.models import load_serving_bundle
 
 
-def create_app(*, service_factory: Callable[[], PredictionService] = PredictionService.load) -> FastAPI:
+def create_app(*, service_factory: Callable[[], PredictionService] = PredictionService.load,
+               database_url: str | URL | None = None) -> FastAPI:
     """Create an independent app; loading occurs during lifespan startup only."""
     @asynccontextmanager
     async def lifespan(application):
-        application.state.prediction_service = await run_in_threadpool(service_factory)
+        service = await run_in_threadpool(service_factory)
+        database = Database(database_url if database_url is not None else configured_database_url())
         try:
-            yield
+            await run_in_threadpool(database.initialize)
+            application.state.prediction_service = service
+            application.state.database = database
+            application.state.prediction_repository = PredictionRepository(database.sessions)
+            try:
+                yield
+            finally:
+                del application.state.prediction_repository
+                del application.state.database
+                del application.state.prediction_service
         finally:
-            del application.state.prediction_service
+            await run_in_threadpool(database.close)
 
     application = FastAPI(title="Cloud Anomaly Detection API", version="1.0.0", lifespan=lifespan)
     install_error_handlers(application)
@@ -31,6 +45,7 @@ def create_app(*, service_factory: Callable[[], PredictionService] = PredictionS
         allow_credentials=False,
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "Authorization"],
+        expose_headers=["X-Prediction-Request-ID"],
     )
     application.include_router(router)
     return application
@@ -47,4 +62,4 @@ app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

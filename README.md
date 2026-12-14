@@ -11,7 +11,7 @@ The project is currently a research and application prototype. Its existing mode
 - Random Forest, XGBoost and Isolation Forest model experiments.
 - Streamlit dashboard for dataset exploration, preprocessing summaries, model comparison and simulated single-reading predictions.
 - FastAPI endpoints for single and batch Random Forest predictions, health checks and model information.
-- SQLAlchemy database models for prediction history, model metrics and data quality records.
+- SQLAlchemy prediction history with transactional persistence, plus legacy model metrics and data quality tables.
 - Centralized filesystem paths, separate dependency groups and automated API, input and portability tests.
 - Prototype Airflow orchestration, Docker deployment and Prometheus instrumentation.
 
@@ -25,7 +25,8 @@ flowchart TD
     D --> E[Streamlit dashboard]
     D --> F[FastAPI prediction service]
     G[Airflow prototype] -. planned integration .-> F
-    G -. planned integration .-> H[(Database)]
+    F --> H[(Prediction history database)]
+    G -. planned integration .-> H
     F -. planned instrumentation .-> I[Prometheus / Grafana]
 ```
 
@@ -194,6 +195,8 @@ Open the interactive API documentation at <http://localhost:8000/docs> or the he
 | GET | `/model/info` | Model information, fitted workload categories and labeled validation metrics and the active decision threshold (final test report is offline) |
 | POST | `/predict` | Single Random Forest prediction |
 | POST | `/predict/batch` | Batch Random Forest predictions |
+| GET | `/predictions` | Paginated persisted prediction history |
+| GET | `/predictions/{prediction_id}` | One persisted prediction |
 
 Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 
@@ -209,7 +212,7 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 }
 ```
 
-For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves `performance` as `null` because the endpoint exposes validation metrics only. Both prediction endpoints return `decision_threshold` and use `score >= threshold`. `confidence` is the model probability estimate assigned to the returned class (not a calibrated confidence measure); it may be below 0.5 if the tuned boundary differs from 0.5.
+For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no rolling feature history is carried across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves `performance` as `null` because the endpoint exposes validation metrics only. Both prediction endpoints return `decision_threshold` and use `score >= threshold`. `confidence` is the model probability estimate assigned to the returned class (not a calibrated confidence measure); it may be below 0.5 if the tuned boundary differs from 0.5.
 
 #### Backend architecture and lifecycle
 
@@ -224,15 +227,15 @@ the application after a deliberate artifact replacement.
 - `backend/routes.py` maps HTTP requests to service calls, checks workload categories against the loaded model and rejects duplicate user/timestamp pairs. Static request validation runs first; model-dependent errors retain their single/batch 422 field locations.
 - `backend/errors.py` centralizes safe HTTP error responses and internal exception logging.
 - `backend/config.py` defines safety limits and the explicit browser CORS allowlist.
-- `backend/dependencies.py` retrieves the application-owned service from request state.
+- `backend/dependencies.py` retrieves the application-owned service and repository from request state.
 - `backend/prediction_service.py` shares scoring between single and batch inference, preserves request order and exposes model metadata without importing FastAPI.
 
 CPU-bound prediction handlers are synchronous, allowing FastAPI to dispatch them to
 its worker thread pool. This is not a measured throughput improvement. Each server
-process loads its own bundle. No request-specific feature history is retained.
+process loads its own bundle. Stored prediction records are not reused as rolling feature history.
 Tests can create independent apps with `create_app(service_factory=...)` instead of
 mutating module-level model globals. Use `TestClient` as a context manager to run
-the lifespan. Endpoint paths, successful JSON fields and decision policy are unchanged.
+the lifespan. Existing endpoint paths, successful JSON fields and decision policy are unchanged.
 
 #### Request validation and error handling
 
@@ -263,13 +266,68 @@ python -m uvicorn backend.api:app --reload
 
 Successful response fields and the trained model/threshold are unchanged. The stricter HTTP input rules intentionally reject some requests previously accepted; offline training data and preprocessing are unchanged. The historical dataset contains negative values and out-of-range CPU readings; the API validation is not retroactive data cleaning. The API has no authentication, rate limiting, request-byte limit or production gateway, and CORS is not an access-control mechanism for non-browser clients. Do not expose it publicly as configured.
 
-### Optional database initialization
+### Prediction persistence and history
 
-```bash
-python -m backend.database
+API startup initializes a persistent SQLite database at `anomaly_db.sqlite3` in the
+repository root, regardless of the working directory. No separate server or manual
+initialization is needed. The existing `python -m backend.database` command is still
+available for manual initialization. `DATABASE_URL` can select a different database;
+SQLite file-backed operation is tested. PostgreSQL configuration is supported by the
+existing SQLAlchemy driver dependency but has not been integration-tested here. For
+example, to use another SQLite file (create its parent directory first):
+
+```powershell
+$env:DATABASE_URL = "sqlite:///D:/Projects/local-history.sqlite3"
+python -m uvicorn backend.api:app --reload
 ```
 
-By default, this creates `anomaly_db.sqlite3` in the repository root. Set `DATABASE_URL` to use an existing database such as PostgreSQL instead. Database tables are defined, but API prediction persistence is not yet integrated. The generated local database must not be committed.
+Keep local database files and sidecars out of Git. The default filename is already
+ignored; custom locations should be outside the repository or explicitly ignored.
+The API rejects in-memory SQLite because history must persist and sessions run in
+worker threads. The app owns the engine and session factory for its lifespan; each
+repository operation opens and closes a separate session. Startup fails if schema
+initialization fails, and shutdown disposes the engine. `/health` is a liveness
+endpoint, not a continuous database readiness probe.
+
+`backend/prediction_repository.py` persists one `prediction_events` row per input
+reading and provides bounded history queries. This new table leaves the original
+`predictions`, `model_metrics`, and `data_quality` tables intact. Legacy rows are not
+backfilled because their input timestamps and decision thresholds are unknown.
+No automatic migrations of existing table schemas are attempted.
+
+Each stored event includes the normalized input timestamp and the UTC recording
+instant, raw validated readings, user/workload identifiers, prediction, anomaly
+probability, confidence, threshold, model name and SHA-256 of the exact serving bundle
+loaded at startup. Custom/injected services without a known artifact hash store null.
+The generated request ID groups batch rows; `request_index` is the original zero-based
+request index. Results are validated before persistence. A single database transaction
+commits all rows for a request, or rolls back on failure. Invalid requests and failed
+inference do not write records. If the database write fails, the API returns a sanitized
+500, not a successful prediction. No automatic retries or idempotency guarantees are
+provided; submitting the same reading in separate requests intentionally creates separate
+events. Existing successful prediction JSON is unchanged; both POST endpoints add an
+`X-Prediction-Request-ID` response header after commit.
+
+History endpoints (try in Swagger UI or use the following URLs):
+
+- `GET /predictions?limit=50` — newest event IDs first, with `items` and `next_before_id`.
+- `GET /predictions?limit=10&prediction=1&user_id=user_1` — anomaly and/or user filters.
+- `GET /predictions?request_id=<X-Prediction-Request-ID>` — group results from one POST.
+- `GET /predictions?limit=10&before_id=<next_before_id>` — next page, retaining any filters.
+- `GET /predictions/{prediction_id}` — fetch one event, or 404 if absent.
+
+History page sizes are 1–100 (default 50). The cursor is exclusive; null means no more
+rows at query time. ID order is insertion order rather than source timestamp order.
+History timestamps serialize as UTC, and batch rows can be reconstructed in request order
+using `request_index`. The repository uses indexed, parameterized queries.
+
+The database is an inference audit history, not a feature store; it does not change
+model inputs, rolling windows or thresholds. Streamlit still predicts directly until
+its API integration step; only requests reaching FastAPI are stored. The prototype
+Airflow store task is not integrated with this history yet. No retention/deletion,
+user authorization, public deployment controls or backup policy have been added.
+History contains user identifiers and raw telemetry; run the API locally and do not
+expose it publicly. Keep the database private and define retention before production use.
 
 ## Testing
 
@@ -282,7 +340,7 @@ python -m pytest -v
 
 For notebook development and optional coverage tooling, use `requirements-dev.txt` instead.
 
-The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. Invalid timestamps and empty batches are now rejected with 422, batch ordering is fixed, and no expected failures remain. The HTTP hardening suite covers numeric limits, malformed JSON, timestamp normalization, identifier validation, batch bounds, duplicate readings, error sanitization and CORS. Tests do not establish model accuracy or production readiness.
+The suite checks API responses, input handling, model loading, portable paths, leakage-safe preprocessing and shared feature calculations. Invalid timestamps and empty batches are now rejected with 422, batch ordering is fixed, and no expected failures remain. The HTTP hardening suite covers numeric limits, malformed JSON, timestamp normalization, identifier validation, batch bounds, duplicate readings, error sanitization and CORS. Persistence tests use isolated temporary SQLite files, including transaction rollback, restart durability, request grouping, cursor pagination, legacy-table preservation and real-model artifact provenance. They never write to the configured application database. Tests do not establish model accuracy or production readiness.
 
 ## Notebook development
 
@@ -422,9 +480,11 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   ├── api.py                  # App factory and model lifecycle
 │   ├── schemas.py              # HTTP request and response contracts
 │   ├── routes.py               # HTTP routes and model-dependent validation
-│   ├── dependencies.py         # Request-scoped service access
+│   ├── dependencies.py         # Request-scoped service/repository access
 │   ├── prediction_service.py   # Shared inference and model metadata
-│   ├── config.py               # Reserved configuration module
+│   ├── prediction_repository.py # Transactional persistence and history
+│   ├── config.py               # HTTP limits and CORS
+│   ├── errors.py               # Safe error responses
 │   ├── database.py             # SQLAlchemy models and initialization
 │   └── monitoring.py           # Prometheus metric helpers
 ├── data/
