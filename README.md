@@ -211,6 +211,30 @@ Example request body for `POST /predict` (use **Try it out** in Swagger UI):
 
 For batch prediction, wrap an array of these objects in a JSON object with a `metrics` property. The API accepts the five workload categories learned from training (listed above). The old `Batch`, `Interactive` and `Streaming` categories are no longer accepted. New user IDs are encoded as -1 without refitting; this permits inference, but unseen-user accuracy has not been validated. All serving paths use five-reading rolling windows per user over the supplied readings; no history persists across requests. Batch results are returned in original request order. `GET /model/info` exposes the accepted workload types and reports validation metrics separately and leaves `performance` as `null` because the endpoint exposes validation metrics only. Both prediction endpoints return `decision_threshold` and use `score >= threshold`. `confidence` is the model probability estimate assigned to the returned class (not a calibrated confidence measure); it may be below 0.5 if the tuned boundary differs from 0.5.
 
+#### Backend architecture and lifecycle
+
+`backend.api:app` remains the Uvicorn entry point. `create_app()` composes the
+application and initializes one `PredictionService` per FastAPI lifespan. Importing
+the app or request schemas does not deserialize model artifacts. Startup fails if
+the trusted serving bundle is missing or incompatible; successful startup reuses
+the fitted model, preprocessing and validation metadata until shutdown. Restart
+the application after a deliberate artifact replacement.
+
+- `backend/schemas.py` defines the HTTP request and response contracts, including typed batch responses.
+- `backend/routes.py` maps HTTP requests to service calls and checks workload categories against the loaded model. Static request validation runs first; model-dependent workload errors retain their single/batch 422 field locations.
+- `backend/dependencies.py` retrieves the application-owned service from request state.
+- `backend/prediction_service.py` shares scoring between single and batch inference, preserves request order and exposes model metadata without importing FastAPI.
+
+CPU-bound prediction handlers are synchronous, allowing FastAPI to dispatch them to
+its worker thread pool. This is not a measured throughput improvement. Each server
+process loads its own bundle. No request-specific feature history is retained.
+Tests can create independent apps with `create_app(service_factory=...)` instead of
+mutating module-level model globals. Use `TestClient` as a context manager to run
+the lifespan. Endpoint paths, successful JSON fields and decision policy are unchanged.
+Invalid timestamp and empty batch handling, detailed internal error responses and
+permissive CORS are intentionally left for subsequent API hardening; do not expose
+this API publicly as configured.
+
 ### Optional database initialization
 
 ```bash
@@ -367,7 +391,11 @@ To evaluate a candidate again, use `python -m src.evaluate --bundle <candidate-p
 Cloud-Resource-Usage-Anomaly-Detection/
 ├── app.py                     # Streamlit dashboard
 ├── backend/
-│   ├── api.py                  # FastAPI endpoints and inference
+│   ├── api.py                  # App factory and model lifecycle
+│   ├── schemas.py              # HTTP request and response contracts
+│   ├── routes.py               # HTTP routes and model-dependent validation
+│   ├── dependencies.py         # Request-scoped service access
+│   ├── prediction_service.py   # Shared inference and model metadata
 │   ├── config.py               # Reserved configuration module
 │   ├── database.py             # SQLAlchemy models and initialization
 │   └── monitoring.py           # Prometheus metric helpers
