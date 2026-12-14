@@ -738,3 +738,82 @@ The audit reason is operator-supplied, not an authenticated identity. This is a
 local single-host workflow, not a distributed deployment service, and the
 registry does not synchronize MLflow aliases, perform canary deployment or
 provide automatic model retirement.
+
+### Data drift monitoring
+
+The local, read-only monitor compares recent **persisted API prediction events**
+with the original, unresampled training distribution for the selected model
+bundle. It verifies the dataset SHA-256 (normalizing CRLF to LF), reconstructs
+only the original training reference for distribution calculations, and uses
+saved validation probabilities for the prediction-score reference. No holdout
+scores are calculated and no training, promotion or database migration occurs.
+
+Start FastAPI and submit readings through Live Prediction or Batch Prediction,
+then run (in the activated environment, from the project root):
+
+```powershell
+python -m pipelines.drift_monitor --hours 24 --limit 5000 --minimum-rows 100
+```
+
+The command uses `DATABASE_URL` or the usual local `anomaly_db.sqlite3` and
+`MODEL_REGISTRY_PATH` if set; otherwise it selects the original serving bundle.
+Use the **same environment configuration as the running API** and verify the
+reported `bundle_sha256` against `/model/info`. If a promotion has occurred but
+the API has not been restarted, the two may differ. Events from other model
+fingerprints, legacy tables or different model names are excluded. The window
+is based on UTC `recorded_at` (inclusive start, exclusive end), not the historical
+reading timestamp. The newest matching events are sampled up to `--limit`;
+`window.capped` indicates more events matched. The report includes the number of
+sampled requests and the actual sampled recording-time bounds. Retries and
+repeated readings count as events, and a capped sample may contain partial batches.
+The monitor does not create a missing database or initialize its schema.
+
+Each run writes a unique JSON report under
+`outputs/leakage_free/drift_reports/` (Git ignored). The CLI prints the report
+path, selected fingerprint, row count and status. To inspect it:
+
+```powershell
+$latest = Get-ChildItem outputs/leakage_free/drift_reports -Filter *.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$drift = Get-Content $latest.FullName -Raw | ConvertFrom-Json
+$drift.status
+$drift.features | ConvertTo-Json -Depth 8
+$drift.prediction_distribution | ConvertTo-Json -Depth 8
+```
+
+Metrics and interpretation:
+
+- Four raw numerical resource features: PSI with fixed reference quantile bins,
+  separate endpoint masses and underflow/overflow bins; constant references use
+  below/equal/above bins. Also reports KS statistic, descriptive asymptotic
+  p-value (exact for singleton input), means, medians and outside-range fraction.
+- Workload and user categories: PSI and total variation distance with an explicit
+  unseen-category bucket. Raw category names/identifiers are omitted from reports.
+- Prediction scores: same numerical metrics against saved validation probabilities;
+  frozen threshold classification rates and absolute rate change are reported.
+- PSI uses additive 1e-6 smoothing of each probability bin followed by
+  normalization. Heuristic severity is low below 0.10, moderate from 0.10 to below
+  0.25, high from 0.25 upward. Overall status is the maximum PSI severity across
+  the six input distributions and the score distribution. These are operational
+  heuristics, not calibrated statistical alarm thresholds.
+- Fewer than `--minimum-rows` matching events returns `insufficient_data` without
+  assigning a drift severity. The minimum is configurable (20–10,000, default 100),
+  sample limit is at most 10,000 and the lookback is at most 365 days.
+
+The original raw training reference contains some out-of-API-range readings;
+these are retained rather than silently changing the training distribution, and
+counts are included in every report. The API accepts only validated inputs.
+Reference categories and quantile bins are derived from the original training
+partition, not current data. KS p-values are descriptive because events can be
+temporally dependent and multiple features are compared. The saved validation
+scores use partition-wide rolling context; API single and batch calls may have
+different context. Score drift therefore may reflect changes in request patterns,
+not just resource behavior. Repeated events and small samples can also distort
+results. The dataset covers one day; these reference distributions are not a
+production baseline. No live labels exist, so neither input nor score drift
+establishes concept drift, accuracy degradation or a need to retrain. Engineered
+rolling features are not reconstructed from prediction history. No automated
+retraining, promotion, notifications or scheduled monitoring is triggered.
+
+Generated reports are local operational data and should not be publicly exposed.
+SQLite is tested; other database URLs use the existing SQLAlchemy layer but need
+independent integration verification. No extra dependency is needed.
