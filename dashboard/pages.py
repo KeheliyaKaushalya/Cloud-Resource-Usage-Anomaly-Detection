@@ -1,0 +1,158 @@
+"""Streamlit pages for backend-served predictions and persisted history."""
+import pandas as pd
+import streamlit as st
+
+from dashboard.api_client import APIClient, APIError
+from dashboard.history import HistoryNavigator
+
+
+def show_error(error):
+    st.error(str(error))
+    if error.issues:
+        st.write("Rejected fields:")
+        for issue in error.issues:
+            st.text(issue)
+    if error.outcome_unknown:
+        st.warning("The prediction may already have been stored. Check Prediction History before submitting again. No automatic retry was made.")
+
+
+def connect():
+    try:
+        client = APIClient()
+    except APIError as error:
+        show_error(error)
+        return None
+    # Do not reuse state/results if an operator changes the API origin.
+    if st.session_state.get("prediction_api_origin") != client.base_url:
+        for key in ("live_saved", "live_metadata", "history_navigation", "history_detail"):
+            st.session_state.pop(key, None)
+        st.session_state["prediction_api_origin"] = client.base_url
+    st.caption(f"Backend: {client.base_url}")
+    return client
+
+
+def render_live_prediction():
+    st.title("🎯 Live Cloud Anomaly Predictor")
+    st.write("Submit a simulated reading to FastAPI. Successful predictions are stored by the backend.")
+    client = connect()
+    if client is None:
+        return
+    if st.button("Check API connection") or "live_metadata" not in st.session_state:
+        st.session_state.pop("live_metadata", None)
+        try:
+            client.health()
+            st.session_state["live_metadata"] = client.model_info()
+        except APIError as error:
+            show_error(error)
+    info = st.session_state.get("live_metadata")
+    if info is None:
+        st.info("Start FastAPI with `python -m uvicorn backend.api:app --reload`, then check the connection.")
+        return
+    st.caption(f"Last successful connection check · Serving model: {info.model_type} · Threshold: {info.decision_threshold:.6f}")
+    st.caption("Single readings use no preceding rolling history. These are experimental predictions, not operational guarantees.")
+    with st.form("api_prediction_form"):
+        left, right = st.columns(2)
+        cpu = left.slider("CPU Usage (%)", 0.0, 100.0, 85.5, 0.1)
+        memory = right.slider("Memory Usage (%)", 0.0, 100.0, 70.2, 0.1)
+        disk = left.number_input("Disk I/O", min_value=0.0, max_value=1e12, value=150.3, step=0.1)
+        network = right.number_input("Network I/O", min_value=0.0, max_value=1e12, value=90.1, step=0.1)
+        workload = left.selectbox("Workload Type", info.workload_types)
+        user_id = right.text_input("User ID", value="user_1", max_chars=128)
+        timestamp = st.text_input("Reading timestamp (ISO 8601; naive values are UTC)", value="2025-07-01T10:30:00")
+        submitted = st.form_submit_button("Predict Anomaly", type="primary")
+    if submitted:
+        # Explicit submission only; widget changes and navigation never repeat a POST.
+        st.session_state.pop("live_saved", None)
+        reading = {"CPU_Usage": cpu, "Memory_Usage": memory, "Disk_IO": disk,
+                   "Network_IO": network, "Workload_Type": workload, "User_ID": user_id,
+                   "timestamp": timestamp}
+        try:
+            with st.spinner("Requesting prediction..."):
+                saved = client.predict(reading)
+            st.session_state["live_saved"] = (reading, saved)
+        except APIError as error:
+            show_error(error)
+    previous = st.session_state.get("live_saved")
+    if previous is not None:
+        reading, saved = previous
+        result = saved.result
+        st.subheader("Last confirmed prediction")
+        if result.prediction == 1:
+            st.error("ANOMALY")
+        else:
+            st.success("NORMAL")
+        a, b, c = st.columns(3)
+        a.metric("Anomaly probability estimate", f"{result.anomaly_probability:.2%}")
+        b.metric("Returned-class probability", f"{result.confidence:.2%}")
+        c.metric("Decision threshold", f"{result.decision_threshold:.6f}")
+        st.caption("Probability estimates are not calibrated measures of reliability.")
+        st.text(f"Saved request ID: {saved.request_id}")
+        st.caption("The backend confirmed persistence. Use this request ID in Prediction History.")
+        with st.expander("Submitted reading"):
+            st.json(reading)
+        with st.expander("Global model feature importance (not an individual explanation)"):
+            if result.feature_importance:
+                st.bar_chart(pd.Series(result.feature_importance, name="Importance"))
+
+
+def render_prediction_history():
+    st.title("Prediction History")
+    st.caption("Committed backend predictions, newest event IDs first. Counts refer to the displayed page only.")
+    client = connect()
+    if client is None:
+        return
+    nav = st.session_state.setdefault("history_navigation", HistoryNavigator())
+    with st.form("history_filter_form"):
+        a, b = st.columns(2)
+        user = a.text_input("User ID filter", max_chars=128)
+        label = b.selectbox("Prediction type", ["All", "Normal", "Anomaly"])
+        request_id = a.text_input("Request ID filter", max_chars=32)
+        limit = b.selectbox("Page size", [10, 25, 50, 100], index=2)
+        submitted = st.form_submit_button("Search / refresh", type="primary")
+    if submitted:
+        try:
+            filters = {"limit": limit, "user_id": user.strip() or None,
+                       "prediction": {"All": None, "Normal": 0, "Anomaly": 1}[label],
+                       "request_id": request_id.strip() or None}
+            nav.search(client, **filters)
+            st.session_state.pop("history_detail", None)
+        except APIError as error:
+            show_error(error)
+    if nav.page is not None:
+        a, b = st.columns(2)
+        try:
+            if a.button("Previous page", disabled=len(nav.cursors) <= 1):
+                nav.previous(client)
+            if b.button("Next page", disabled=nav.page.next_before_id is None):
+                nav.next(client)
+        except APIError as error:
+            show_error(error)
+        items = nav.page.items
+        st.caption(f"Last loaded results · Page {len(nav.cursors)} · {len(items)} records · {sum(r.prediction for r in items)} anomalies")
+        st.write("Applied filters:", nav.filters)
+        if items:
+            frame = pd.DataFrame([r.model_dump(mode="json") for r in items])
+            frame["classification"] = frame["prediction"].map({0: "Normal", 1: "Anomaly"})
+            columns = ["id", "recorded_at", "reading_timestamp", "user_id", "workload_type", "classification",
+                       "anomaly_probability", "decision_threshold", "request_id", "request_index", "model_name"]
+            st.dataframe(frame[columns], use_container_width=True, hide_index=True)
+        else:
+            st.info("No predictions match these filters.")
+    else:
+        st.info("Choose filters and select Search / refresh to load history.")
+    st.subheader("Look up a prediction record")
+    with st.form("history_detail_form"):
+        event_id = st.text_input("Prediction record ID")
+        lookup = st.form_submit_button("Load record")
+    if lookup:
+        st.session_state.pop("history_detail", None)
+        try:
+            if not event_id.isascii() or not event_id.isdecimal() or len(event_id) > 19:
+                raise APIError("Enter a positive integer prediction record ID.")
+            st.session_state["history_detail"] = client.prediction_detail(int(event_id))
+        except APIError as error:
+            show_error(error)
+    detail = st.session_state.get("history_detail")
+    if detail is not None:
+        st.caption(f"Last loaded record: {detail.id}")
+        st.json(detail.model_dump(mode="json"))

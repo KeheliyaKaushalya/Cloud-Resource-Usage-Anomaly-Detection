@@ -5,11 +5,10 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import ConfusionMatrixDisplay
 from src.evaluate import evaluate_bundle, metrics_table
-from src.thresholds import anomaly_scores, threshold_predictions, validation_comparison
+from src.thresholds import validation_comparison
 import os
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
-from src.preprocess import dashboard_features
-from src.feature_engineering import CATEGORICAL
+from dashboard.pages import render_live_prediction, render_prediction_history
 from src.models import load_serving_bundle
 
 # ── Page config ───────────────────────────────────────────────
@@ -31,19 +30,9 @@ def load_raw_data():
 
 @st.cache_resource
 def load_models():
-    """Load a single matched model/preprocessing bundle; never retrain in the UI."""
+    """Load local experimental artifacts for the offline Model Results page only."""
     return load_serving_bundle()
 
-
-def align_slider_value(min_val, max_val, default_val, step):
-    """Return a slider default that is exactly reachable given min/max/step."""
-    if step <= 0:
-        return float(default_val)
-
-    ticks = round((default_val - min_val) / step)
-    aligned = min_val + ticks * step
-    aligned = min(max(aligned, min_val), max_val)
-    return float(aligned)
 
 # ══════════════════════════════════════════════════════════════
 # SIDEBAR
@@ -56,7 +45,8 @@ page = st.sidebar.radio("Navigate to:", [
     "🔍 EDA",
     "⚙️ Preprocessing",
     "🤖 Model Results",
-    "🎯 Live Prediction"
+    "🎯 Live Prediction",
+    "Prediction History"
 ])
 
 # Show existing saved figures in sidebar
@@ -316,7 +306,7 @@ elif page == "⚙️ Preprocessing":
 # ══════════════════════════════════════════════════════════════
 elif page == "🤖 Model Results":
     st.title("Model Validation Results")
-    st.caption("Chronological validation results under the frozen F1 thresholds. Final holdout report is generated separately.")
+    st.caption("Offline comparison of the local research bundle under its frozen F1 thresholds. This is not a live backend model/version check. Final holdout report is separate.")
 
     try:
         bundle = load_models()
@@ -408,124 +398,7 @@ elif page == "🤖 Model Results":
 # PAGE 5 — LIVE PREDICTION
 # ══════════════════════════════════════════════════════════════
 elif page == "🎯 Live Prediction":
-    st.title("🎯 Live Cloud Anomaly Predictor")
-    st.write("Adjust the sliders to simulate cloud resource readings and get instant predictions.")
+    render_live_prediction()
 
-    try:
-        bundle = load_models()
-        preprocessor = bundle["preprocessor"]
-        results = {name: {"model": model} for name, model in bundle["models"].items()}
-        df_sample = load_raw_data()
-
-        # Auto-detect numeric feature ranges from actual data
-        anomaly_col = next((c for c in df_sample.columns if 'anomaly' in c.lower()), None)
-        num_cols = df_sample.select_dtypes(include=np.number).columns.tolist()
-        if anomaly_col in num_cols:
-            num_cols.remove(anomaly_col)
-
-        # Core resource columns — detect from actual columns
-        resource_keys = ['cpu','memory','mem','disk','network','net','io',
-                         'bandwidth','latency','throughput','packets']
-        resource_cols = [c for c in num_cols
-                         if any(k in c.lower() for k in resource_keys)]
-        other_num = [c for c in num_cols if c not in resource_cols]
-
-        st.subheader("Resource Metrics")
-        user_inputs = {}
-
-        # Create sliders for resource columns
-        col1, col2 = st.columns(2)
-        for i, col in enumerate(resource_cols[:8]):
-            col_min  = float(df_sample[col].min())
-            col_max  = float(df_sample[col].max())
-            col_mean = float(df_sample[col].mean())
-            rng      = col_max - col_min if col_max > col_min else 1.0
-            step     = round(rng / 100, 4)
-            slider_default = align_slider_value(col_min, col_max, col_mean, step)
-            target_col = col1 if i % 2 == 0 else col2
-            user_inputs[col] = target_col.slider(
-                f"{col}", col_min, col_max, slider_default, step
-            )
-
-        if other_num:
-            st.subheader("Other Numeric Features")
-            with st.expander("Show/hide additional inputs"):
-                cols3 = st.columns(3)
-                for i, col in enumerate(other_num[:9]):
-                    col_min  = float(df_sample[col].min())
-                    col_max  = float(df_sample[col].max())
-                    col_mean = float(df_sample[col].mean())
-                    rng      = col_max - col_min if col_max > col_min else 1.0
-                    step     = round(rng / 100, 4)
-                    slider_default = align_slider_value(col_min, col_max, col_mean, step)
-                    user_inputs[col] = cols3[i % 3].slider(
-                        col, col_min, col_max, slider_default, step,
-                        key=f"other_{col}"
-                    )
-
-        # Keep raw categorical values; the shared adapter applies saved encoders.
-        cat_cols = [col for col in CATEGORICAL if col in df_sample.columns]
-        if cat_cols:
-            st.subheader("Categorical Features")
-            cat_col1, cat_col2 = st.columns(2)
-            for i, col in enumerate(cat_cols):
-                options = preprocessor['encoder'].categories_[CATEGORICAL.index(col)].tolist()
-                target  = cat_col1 if i % 2 == 0 else cat_col2
-                chosen  = target.selectbox(f"{col}", options, key=f"cat_{col}")
-                user_inputs[col] = chosen
-
-        # Use an explicit dataset timestamp rather than encoding it as a category.
-        timestamps = df_sample['Timestamp'].dropna().unique().tolist()
-        user_inputs['Timestamp'] = st.selectbox("Timestamp", timestamps)
-        st.caption("Single-reading simulation: rolling means use this reading; rolling standard deviation is zero. No historical readings are supplied.")
-        st.warning("Experimental predictions only. Matching training transformations does not establish production accuracy.")
-        st.markdown("---")
-
-        if st.button("🔍 Predict Anomaly", type="primary", use_container_width=True):
-            X_scaled = dashboard_features(pd.DataFrame([user_inputs]), preprocessor=preprocessor)
-
-            # Predictions
-            st.subheader("Prediction Results")
-            pred_cols = st.columns(3)
-            vote_count = 0
-
-            for i, (name, res) in enumerate(results.items()):
-                model = res['model']
-                threshold = bundle["threshold_policy"]["models"][name]["threshold"]
-                score_val = float(anomaly_scores(name, model, X_scaled)[0])
-                pred = int(threshold_predictions([score_val], threshold)[0])
-                if name == 'Isolation Forest':
-                    conf_str = f"Anomaly score (not a probability): `{score_val:.4f}`"
-                    proba_display = None
-                else:
-                    conf_str = f"Anomaly probability estimate: **{score_val*100:.1f}%**"
-                    proba_display = score_val
-                conf_str += f"  |  Threshold: `{threshold:.4f}`"
-
-                if pred == 1:
-                    vote_count += 1
-
-                with pred_cols[i]:
-                    if pred == 1:
-                        st.error(f"**{name}**\n\n### 🚨 ANOMALY\n\n{conf_str}")
-                        if proba_display:
-                            st.progress(proba_display)
-                    else:
-                        st.success(f"**{name}**\n\n### ✅ NORMAL\n\n{conf_str}")
-                        if proba_display:
-                            st.progress(proba_display)
-
-            # Illustrative vote only; no ensemble threshold was validated.
-            st.caption("Model voting is illustrative; the ensemble has not been independently evaluated.")
-            st.markdown("---")
-            if vote_count >= 2:
-                st.error(f"### 🚨 CONSENSUS: ANOMALY ({vote_count}/3 models agree)")
-                st.write("**Recommended action:** Investigate immediately — check process list, network logs, and disk activity.")
-            elif vote_count == 1:
-                st.warning(f"### ⚠️ UNCERTAIN: 1/3 models flagged anomaly — monitor closely")
-            else:
-                st.success(f"### ✅ CONSENSUS: NORMAL (0/3 models flagged anomaly)")
-
-    except Exception as e:
-        st.error(f"Error in live prediction: {e}")
-        st.info("Restore the trusted serving bundle or run python -m src.build_serving_bundle.")
+elif page == "Prediction History":
+    render_prediction_history()
