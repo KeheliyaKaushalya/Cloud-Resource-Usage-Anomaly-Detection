@@ -59,6 +59,7 @@ def render_live_prediction():
         workload = left.selectbox("Workload Type", info.workload_types)
         user_id = right.text_input("User ID", value="user_1", max_chars=128)
         timestamp = st.text_input("Reading timestamp (ISO 8601; naive values are UTC)", value="2025-07-01T10:30:00")
+        explain = st.checkbox("Include SHAP explanation", value=True)
         submitted = st.form_submit_button("Predict Anomaly", type="primary")
     if submitted:
         # Explicit submission only; widget changes and navigation never repeat a POST.
@@ -68,7 +69,7 @@ def render_live_prediction():
                    "timestamp": timestamp}
         try:
             with st.spinner("Requesting prediction..."):
-                saved = client.predict(reading)
+                saved = client.predict(reading, explain=explain)
             st.session_state["live_saved"] = (reading, saved)
         except APIError as error:
             show_error(error)
@@ -90,6 +91,20 @@ def render_live_prediction():
         st.caption("The backend confirmed persistence. Use this request ID in Prediction History.")
         with st.expander("Submitted reading"):
             st.json(reading)
+        if result.explanation is not None:
+            explanation = result.explanation
+            st.subheader("Why this reading received this score")
+            st.caption("Local TreeSHAP contributions to the anomaly probability, not causal effects.")
+            st.metric("Tree-path baseline probability", f"{explanation.baseline_probability:.2%}")
+            frame = pd.DataFrame([item.model_dump() for item in explanation.contributions])
+            frame["Contribution (percentage points)"] = frame["shap_value"] * 100
+            frame = frame.sort_values("shap_value", key=lambda x: x.abs(), ascending=False)
+            st.bar_chart(frame.set_index("feature")["Contribution (percentage points)"])
+            st.dataframe(frame[["feature", "transformed_value", "Contribution (percentage points)"]],
+                         hide_index=True, use_container_width=True)
+            st.caption("Positive values raise the anomaly score; negative values lower it. Baseline plus all contributions reconstructs the score. Classification uses the separate decision threshold.")
+            st.caption("Values are model inputs after scaling, encoding and feature engineering. The baseline reflects fitted tree paths, including training resampling; it is not a production anomaly prevalence. Single-reading history is request-local.")
+            st.caption("Explanations are shown for this confirmed live result only; they are not stored in prediction history.")
         with st.expander("Global model feature importance (not an individual explanation)"):
             if result.feature_importance:
                 st.bar_chart(pd.Series(result.feature_importance, name="Importance"))

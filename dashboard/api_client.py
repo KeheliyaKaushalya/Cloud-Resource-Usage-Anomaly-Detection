@@ -109,8 +109,12 @@ class APIClient:
         result, _ = self._request("GET", "/model/info", ModelInfo)
         return result
 
-    def predict(self, reading):
-        result, headers = self._request("POST", "/predict", PredictionResponse, payload=reading)
+    def predict(self, reading, *, explain=False):
+        result, headers = self._request("POST", "/predict", PredictionResponse, payload=reading,
+                                        params={"explain": "true"} if explain else None)
+        if explain and result.explanation is None:
+            raise APIError("The API did not return the requested explanation. Check the server version and history.",
+                           status=200, outcome_unknown=True)
         request_id = headers.get("X-Prediction-Request-ID", "")
         if not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise APIError("The API did not confirm prediction persistence. Check the server version and history.",

@@ -566,3 +566,33 @@ Do not commit real cloud credentials, database passwords, webhooks, local enviro
 Create focused changes on a separate branch, run the relevant tests, and review the diff before committing. Keep generated caches, secrets and virtual environments out of version control. Do not remove required model artifacts or the dataset unless the replacement workflow is documented and tested.
 
 Submit a pull request against the original repository's default branch with a summary of the change, verification steps and any known limitations.
+
+### Local prediction explanations (TreeSHAP)
+
+Single live predictions can optionally include local SHAP attributions for the
+active Random Forest. In Swagger, use `POST /predict` with the query parameter
+`explain=true` and the usual reading body. In Streamlit, select **Include SHAP
+explanation** before submitting Live Prediction. Omitting the parameter (or
+setting it to false) retains the existing response; batch inference is unchanged.
+
+The response adds `explanation` containing `method`, `baseline_probability` and
+one contribution for every fitted feature (`feature`, `transformed_value`,
+`shap_value`). The positive-class TreeSHAP values sum with the baseline to the
+same anomaly probability used for the prediction (within 1e-6). The decision
+threshold is separate. The dashboard shows signed contributions in percentage
+points and the transformed inputs. Global feature importance remains separate.
+
+TreeSHAP uses fitted tree path counts, which reflect training resampling; its
+baseline is not an estimate of production anomaly prevalence. Contributions
+are model attributions, not causal effects. Transformed inputs include scaled,
+encoded and engineered features, and rolling history is limited to the request.
+No preprocessing is refitted and no holdout is scored to produce explanations.
+
+SHAP 0.50.0 is included in runtime requirements. For an already configured
+Python 3.12/3.13 environment, install it while preserving the core NumPy pin:
+`python -m pip install shap==0.50.0 numpy==2.3.5`, then `python -m pip check`.
+If the requested explanation fails, the API returns the existing sanitized
+server error before saving a prediction. Successful explained requests are saved
+once through the normal repository; SHAP attributions themselves are not stored
+or available for historical records. There are no database schema changes.
+Explanations for batches, XGBoost and Isolation Forest are outside this step.
