@@ -8,7 +8,7 @@ from src.evaluate import evaluate_bundle, metrics_table
 from src.thresholds import validation_comparison
 import os
 from src.paths import DATA_DIR, OUTPUTS_DIR, NOTEBOOK_OUTPUTS_DIR, PROJECT_ROOT
-from dashboard.pages import render_live_prediction, render_prediction_history
+from dashboard.pages import render_live_prediction, render_prediction_history, render_batch_prediction
 from src.models import load_serving_bundle
 
 # ── Page config ───────────────────────────────────────────────
@@ -46,6 +46,7 @@ page = st.sidebar.radio("Navigate to:", [
     "⚙️ Preprocessing",
     "🤖 Model Results",
     "🎯 Live Prediction",
+    "Batch Prediction",
     "Prediction History"
 ])
 
@@ -402,3 +403,7 @@ elif page == "🎯 Live Prediction":
 
 elif page == "Prediction History":
     render_prediction_history()
+
+
+elif page == "Batch Prediction":
+    render_batch_prediction()

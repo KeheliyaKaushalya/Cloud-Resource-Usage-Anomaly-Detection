@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 import requests
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.schemas import PredictionResponse, PredictionHistoryPage, PredictionHistoryItem
+from backend.schemas import (BatchPredictionResponse, PredictionResponse,
+                             PredictionHistoryPage, PredictionHistoryItem)
 
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 DEFAULT_TIMEOUT = (3.0, 20.0)  # connect and read, in seconds
@@ -37,6 +38,12 @@ class Health(BaseModel):
 @dataclass(frozen=True)
 class SavedPrediction:
     result: PredictionResponse
+    request_id: str
+
+
+@dataclass(frozen=True)
+class SavedBatch:
+    result: BatchPredictionResponse
     request_id: str
 
 
@@ -120,6 +127,20 @@ class APIClient:
             raise APIError("The API did not confirm prediction persistence. Check the server version and history.",
                            status=200, outcome_unknown=True)
         return SavedPrediction(result, request_id)
+
+    def predict_batch(self, readings):
+        result, headers = self._request("POST", "/predict/batch", BatchPredictionResponse,
+                                        payload={"metrics": readings})
+        if (result.total != len(readings) or len(result.results) != len(readings)
+                or [row.index for row in result.results] != list(range(len(readings)))
+                or result.anomalies_detected != sum(row.prediction for row in result.results)):
+            raise APIError("The API returned inconsistent batch results. Check Prediction History.",
+                           status=200, outcome_unknown=True)
+        request_id = headers.get("X-Prediction-Request-ID", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise APIError("The API did not confirm batch persistence. Check Prediction History.",
+                           status=200, outcome_unknown=True)
+        return SavedBatch(result, request_id)
 
     def history(self, *, limit=50, before_id=None, user_id=None, prediction=None, request_id=None):
         params = {"limit": limit, "before_id": before_id, "user_id": user_id,
