@@ -1,0 +1,31 @@
+# Allowlist the runtime build context. Local databases, virtualenvs, experiment
+# output, .git, notebooks, archives and credentials are not sent to the builder.
+**
+!requirements.txt
+!app.py
+!backend/
+!backend/*.py
+!dashboard/
+!dashboard/*.py
+!src/
+!src/*.py
+!pipelines/
+!pipelines/*.py
+!scripts/
+!scripts/docker_smoke.py
+!data/
+!data/cloud_dataset.csv
+!outputs/
+!outputs/serving_bundle.pkl
+!outputs/figures/
+!outputs/figures/*.png
+!notebooks/
+!notebooks/outputs/
+!notebooks/outputs/figures/
+!notebooks/outputs/figures/*.png
+!reports/
+!reports/test_metrics.csv
+!reports/test_report.json
+!docker/
+!docker/Dockerfile
+!.dockerignore

@@ -4,6 +4,9 @@ import streamlit as st
 
 from dashboard.api_client import APIClient, APIError
 from dashboard.history import HistoryNavigator
+from dashboard.batch import (CSVInputError, MAX_CSV_BYTES, RESULT_FIELDS, HISTORY_FIELDS,
+                             parse_upload, template_csv, batch_rows, history_rows, csv_bytes)
+from backend.config import MAX_BATCH_SIZE
 
 
 def show_error(error):
@@ -24,7 +27,7 @@ def connect():
         return None
     # Do not reuse state/results if an operator changes the API origin.
     if st.session_state.get("prediction_api_origin") != client.base_url:
-        for key in ("live_saved", "live_metadata", "history_navigation", "history_detail"):
+        for key in ("live_saved", "live_metadata", "history_navigation", "history_detail", "batch_saved", "batch_metadata"):
             st.session_state.pop(key, None)
         st.session_state["prediction_api_origin"] = client.base_url
     st.caption(f"Backend: {client.base_url}")
@@ -151,6 +154,9 @@ def render_prediction_history():
             columns = ["id", "recorded_at", "reading_timestamp", "user_id", "workload_type", "classification",
                        "anomaly_probability", "decision_threshold", "request_id", "request_index", "model_name"]
             st.dataframe(frame[columns], use_container_width=True, hide_index=True)
+            st.download_button("Download displayed history page (CSV)",
+                               data=csv_bytes(history_rows(items), HISTORY_FIELDS),
+                               file_name="prediction_history_page.csv", mime="text/csv")
         else:
             st.info("No predictions match these filters.")
     else:
@@ -171,3 +177,65 @@ def render_prediction_history():
     if detail is not None:
         st.caption(f"Last loaded record: {detail.id}")
         st.json(detail.model_dump(mode="json"))
+
+
+
+def render_batch_prediction():
+    st.title("Batch Prediction")
+    st.write("Upload a CSV of simulated resource readings. The backend validates and saves one complete batch.")
+    st.caption(f"1–{MAX_BATCH_SIZE:,} data rows, UTF-8 CSV, maximum {MAX_CSV_BYTES // (1024 * 1024)} MiB. No automatic splitting. Rolling history is limited to this request.")
+    client = connect()
+    if client is None:
+        return
+    if st.button("Check batch API connection") or "batch_metadata" not in st.session_state:
+        st.session_state.pop("batch_metadata", None)
+        try:
+            client.health()
+            st.session_state["batch_metadata"] = client.model_info()
+        except APIError as error:
+            show_error(error)
+    info = st.session_state.get("batch_metadata")
+    if info is not None:
+        st.caption(f"Last successful connection check · Serving model: {info.model_type}")
+        st.download_button("Download example input CSV", template_csv(info.workload_types[0]),
+                           file_name="batch_input_template.csv", mime="text/csv")
+        st.caption("Required columns: CPU_Usage, Memory_Usage, Disk_IO, Network_IO, Workload_Type, User_ID, timestamp (or Timestamp). Remove any Anomaly_Label or other extra columns.")
+        uploaded = st.file_uploader("Upload readings", type=["csv"], key="batch_upload")
+        readings = None
+        if uploaded is not None:
+            try:
+                if uploaded.size > MAX_CSV_BYTES:
+                    raise CSVInputError(["CSV exceeds the 2 MiB limit."])
+                readings = parse_upload(uploaded.getvalue(), info.workload_types)
+                st.success(f"Validated {len(readings)} readings. Ready for explicit submission.")
+                st.dataframe(pd.DataFrame(readings).head(10), use_container_width=True, hide_index=True)
+                st.caption("Preview: first 10 input rows; timestamps normalized to UTC.")
+            except CSVInputError as error:
+                st.error("The CSV was rejected. No predictions submitted.")
+                for issue in error.issues:
+                    st.text(issue)
+        if st.button("Predict and save batch", type="primary", disabled=readings is None):
+            st.session_state.pop("batch_saved", None)
+            try:
+                with st.spinner("Submitting batch..."):
+                    saved = client.predict_batch(readings)
+                st.session_state["batch_saved"] = (uploaded.name, readings, saved)
+            except APIError as error:
+                show_error(error)
+    else:
+        st.info("Start FastAPI, then check the connection. Previously confirmed results remain available below.")
+    previous = st.session_state.get("batch_saved")
+    if previous is not None:
+        filename, readings, saved = previous
+        st.subheader("Last confirmed batch")
+        st.text(f"Input file: {filename}")
+        st.text(f"Saved request ID: {saved.request_id}")
+        a, b, c = st.columns(3)
+        a.metric("Readings", saved.result.total)
+        b.metric("Anomalies", saved.result.anomalies_detected)
+        c.metric("Normal", saved.result.total - saved.result.anomalies_detected)
+        rows = batch_rows(readings, saved)
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.download_button("Download full batch results (CSV)", csv_bytes(rows, RESULT_FIELDS),
+                           file_name=f"batch_predictions_{saved.request_id}.csv", mime="text/csv")
+        st.caption("All submitted rows are included in original order. Text resembling spreadsheet formulas is escaped in CSV exports. Use the request ID in Prediction History to inspect stored records.")

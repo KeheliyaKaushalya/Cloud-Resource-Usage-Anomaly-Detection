@@ -1,0 +1,3 @@
+# Compatibility entry point only. The Dockerfile installs the root runtime
+# requirements directly to keep the model's pinned libraries identical to CI.
+-r ../requirements.txt

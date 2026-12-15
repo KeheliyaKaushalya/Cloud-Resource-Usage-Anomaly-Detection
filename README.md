@@ -13,7 +13,7 @@ The project is currently a research and application prototype. Its existing mode
 - FastAPI endpoints for single and batch Random Forest predictions, health checks and model information.
 - SQLAlchemy prediction history with transactional persistence, plus legacy model metrics and data quality tables.
 - Centralized filesystem paths, separate dependency groups and automated API, input and portability tests.
-- Prototype Airflow orchestration, Docker deployment and Prometheus instrumentation.
+- Docker Compose application deployment, with prototype Airflow orchestration and Prometheus instrumentation.
 
 ## Architecture
 
@@ -94,7 +94,8 @@ The following are historical values stored in [`outputs/model_comparison.csv`](o
 | Application | Streamlit, FastAPI, Pydantic, Uvicorn |
 | Storage | SQLAlchemy, SQLite, optional PostgreSQL |
 | Experimentation and tests | Jupyter, pytest, HTTPX |
-| Infrastructure prototypes | Docker Compose, Apache Airflow, Prometheus, Grafana |
+| Deployment | Docker Compose (API and dashboard) |
+| Infrastructure prototypes | Apache Airflow, Prometheus, Grafana |
 
 ## Getting started
 
@@ -532,7 +533,7 @@ Cloud-Resource-Usage-Anomaly-Detection/
 │   └── evaluate.py             # Validation and explicit holdout assessment
 ├── reports/                    # Frozen final test assessment
 ├── tests/                      # API, input and portability tests
-├── docker/                     # Prototype deployment configuration
+├── docker/                     # API and dashboard container deployment
 ├── report/                     # Project report
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -542,7 +543,94 @@ Cloud-Resource-Usage-Anomaly-Detection/
 
 ## Deployment and configuration status
 
-The repository contains a Dockerfile and Compose configuration for the API, dashboard, PostgreSQL, Airflow, Prometheus and Grafana. The deployment has not been verified end to end. Container startup commands, service dependencies, orchestration configuration and monitoring integration require further work. Local execution is recommended at this stage.
+### Docker Compose (local development deployment)
+
+The Compose stack contains two application services, `backend` and `streamlit`.
+Both use the same Python 3.13 Linux runtime, root `requirements.txt` and bundled
+model/dataset. The build checks the pinned model contract. Processes run as a
+non-root user, and only loopback host ports are published. Streamlit communicates
+with FastAPI through `http://backend:8000` on the Compose network.
+
+Prerequisites: Docker Engine with the Compose v2 plugin (Docker Desktop with Linux
+containers on Windows). No host Python environment is required for the stack.
+Stop any local Uvicorn/Streamlit processes using ports 8000/8501 first. Run from
+the repository root:
+
+```powershell
+# Remove any host-specific registry override before the first container run.
+Remove-Item Env:MODEL_REGISTRY_PATH -ErrorAction SilentlyContinue
+docker version
+docker compose version
+docker compose -f docker/docker-compose.yml config --quiet
+docker compose -f docker/docker-compose.yml up --build -d --wait --wait-timeout 240
+docker compose -f docker/docker-compose.yml ps
+```
+
+Open [Streamlit](http://127.0.0.1:8501), [FastAPI docs](http://127.0.0.1:8000/docs)
+and [model information](http://127.0.0.1:8000/model/info). Health probes verify the
+web servers; the separate smoke test verifies actual inference and persistence.
+The first build downloads the Linux runtime and ML wheels (including XGBoost
+and SHAP); later builds reuse cached dependency layers. Core numerical versions
+are pinned, but the Python base image tag and other dependency ranges can change.
+This is not a byte-for-byte reproducible or production-hardened image.
+
+If host ports are busy, set `$env:API_PORT = "8002"` and/or
+`$env:DASHBOARD_PORT = "8502"` before starting. The internal API URL is unchanged.
+Inspect logs with `docker compose -f docker/docker-compose.yml logs --tail=100`.
+
+#### Persistent state and smoke verification
+
+The named `app_state` volume mounts `/app/outputs/leakage_free` in the backend.
+Its SQLite database is separate from the host `anomaly_db.sqlite3`; existing host
+predictions, candidates and registry are **not imported**. The volume also stores
+candidate training runs, drift reports and optional registry state. The dashboard
+only accesses predictions through HTTP, not through direct SQLite access.
+`docker compose down` preserves the volume; `down --volumes` deletes it. Never use
+the latter on a volume containing wanted records. The following smoke test writes
+**two synthetic readings**; use only a development instance:
+
+```powershell
+$smoke = docker compose -f docker/docker-compose.yml exec -T streamlit python -m scripts.docker_smoke
+if ($LASTEXITCODE -ne 0) { throw "Smoke test failed" }
+$smoke = $smoke.Trim()
+docker compose -f docker/docker-compose.yml down
+docker compose -f docker/docker-compose.yml up -d --wait --wait-timeout 240
+docker compose -f docker/docker-compose.yml exec -T streamlit python -m scripts.docker_smoke --verify-request $smoke
+```
+
+The Docker CI job builds the image, checks host health and non-root execution,
+submits a real batch from the dashboard container, recreates containers and
+verifies the original committed records. It removes only its disposable CI volume.
+This job still needs a successful Docker-enabled run to verify the actual image.
+Browser interactions are not covered by the smoke test.
+
+#### Container-based model operations
+
+The backend container contains the existing CLIs. Run these with the services up;
+they use the same volume and database as the API:
+
+```powershell
+docker compose -f docker/docker-compose.yml exec backend python -m pipelines.drift_monitor
+docker compose -f docker/docker-compose.yml exec backend python -m pipelines.model_training
+docker compose -f docker/docker-compose.yml exec backend python -m pipelines.model_registry init
+```
+
+Drift needs at least 100 matching recent events by default. Training produces only
+an inactive candidate. Registry initialization is optional and one-time. If a
+registry has been initialized in the volume, explicitly opt into it with
+`$env:MODEL_REGISTRY_PATH = "/app/outputs/leakage_free/model_registry/registry.sqlite3"`
+and recreate the backend with `docker compose -f docker/docker-compose.yml up -d --wait --force-recreate backend`.
+The CLI and API must use the same registry path; after promotion restart the
+backend. Removing the environment variable and recreating the backend restores
+the original bundled model. Do not supply a Windows filesystem path to a Linux
+container. Use trusted artifacts only.
+
+The old unfinished PostgreSQL/Airflow/Prometheus/Grafana service definitions are
+not started by this baseline. SQLite is the tested application database;
+PostgreSQL deployment, scheduled orchestration, monitoring infrastructure and
+MLflow server packaging are separate work. Optional MLflow and Airflow dependencies
+are not included in the runtime image. The stack has no authentication, TLS or
+production backup policy; do not expose it publicly.
 
 Airflow should be installed separately using [official installation constraints](https://airflow.apache.org/docs/apache-airflow/stable/installation/installing-from-pypi.html) matching the selected Airflow and Python versions. The DAG contains example infrastructure configuration and is not ready for a real cloud deployment.
 
