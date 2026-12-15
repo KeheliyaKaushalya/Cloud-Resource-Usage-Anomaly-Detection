@@ -72,3 +72,43 @@ jobs:
       - run: python -m pip check
       - run: python -c "import mlflow; print(mlflow.__version__)"
       - run: python -m pytest tests/test_experiment_tracking.py -q -rxX
+
+  docker-smoke:
+    name: Docker Compose build and persistence smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: anomaly-ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate Compose configuration
+        run: docker compose -f docker/docker-compose.yml config --quiet
+      - name: Build and start both services
+        run: docker compose -f docker/docker-compose.yml up --build -d --wait --wait-timeout 240
+      - name: Check host health and non-root execution
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8501/_stcore/health
+          test "$(docker compose -f docker/docker-compose.yml exec -T backend id -u)" = 10001
+          test "$(docker compose -f docker/docker-compose.yml exec -T streamlit id -u)" = 10001
+      - name: Submit and verify batch through the dashboard API client
+        run: |
+          request_id=$(docker compose -f docker/docker-compose.yml exec -T streamlit python -m scripts.docker_smoke)
+          [[ "$request_id" =~ ^[0-9a-f]{32}$ ]]
+          echo "SMOKE_REQUEST_ID=$request_id" >> "$GITHUB_ENV"
+      - name: Recreate containers without deleting volume
+        run: |
+          docker compose -f docker/docker-compose.yml down
+          docker compose -f docker/docker-compose.yml up -d --wait --wait-timeout 240
+      - name: Verify the original batch survived recreation
+        run: docker compose -f docker/docker-compose.yml exec -T streamlit python -m scripts.docker_smoke --verify-request "$SMOKE_REQUEST_ID"
+      - name: Print container diagnostics
+        if: ${{ always() }}
+        run: |
+          docker compose -f docker/docker-compose.yml ps -a
+          docker compose -f docker/docker-compose.yml logs --no-color --tail=150
+      - name: Clean up disposable CI containers and volume
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml down --volumes --remove-orphans

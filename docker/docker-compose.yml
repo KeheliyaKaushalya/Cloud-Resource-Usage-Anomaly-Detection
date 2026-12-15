@@ -1,69 +1,49 @@
-version: '3.8'
+# Run from the repository root: docker compose -f docker/docker-compose.yml up --build -d --wait
+# Both roles share the exact same source and dependency build context.
+name: cloud-anomaly
+x-app: &app
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
-  postgres:
-    image: postgres:15
-    environment:
-      POSTGRES_DB: anomaly_db
-      POSTGRES_USER: ml_user
-      POSTGRES_PASSWORD: secure_password
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-
   backend:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
+    <<: *app
+    command: ["python", "-m", "uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
-      - "8000:8000"
-    depends_on:
-      - postgres
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     environment:
-      DATABASE_URL: postgresql://ml_user:secure_password@postgres:5432/anomaly_db
-    command: uvicorn backend.api:app --host 0.0.0.0 --port 8000
+      - DATABASE_URL=sqlite:////app/outputs/leakage_free/anomaly_db.sqlite3
+      # Unset by default. If supplied, use a path INSIDE the container volume.
+      - MODEL_REGISTRY_PATH
     volumes:
-      - ../outputs:/app/outputs
+      - app_state:/app/outputs/leakage_free
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=4).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   streamlit:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    command: streamlit run app.py --server.address=0.0.0.0 --server.port=8501
+    <<: *app
+    command: ["python", "-m", "streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
     ports:
-      - "8501:8501"
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
-      API_URL: http://backend:8000
-    volumes:
-      - ../outputs:/app/outputs
-
-  airflow:
-    image: apache/airflow:2.8.1
-    ports:
-      - "8080:8080"
-    depends_on:
-      - postgres
-    environment:
-      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql://ml_user:secure_password@postgres:5432/anomaly_db
-    volumes:
-      - ./pipelines:/opt/airflow/dags
-
-  prometheus:
-    image: prom/prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
-
-  grafana:
-    image: grafana/grafana
-    ports:
-      - "3000:3000"
-    depends_on:
-      - prometheus
+      API_BASE_URL: http://backend:8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
 volumes:
-  postgres_data:
+  app_state:
