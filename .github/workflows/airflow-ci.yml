@@ -1,0 +1,58 @@
+name: Airflow integration
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  airflow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: airflow-ci
+      AIRFLOW_ENABLE_MLFLOW: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate and build
+        run: |
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml config --quiet
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml build backend airflow
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml up -d --wait --wait-timeout 240 backend
+      - name: Run real Airflow DAGs in disposable metadata database
+        run: |
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml run --rm --no-deps airflow bash -euo pipefail -c '
+            airflow version
+            airflow db migrate
+            airflow dags list-import-errors --local --output json | python -c "import json,sys; assert json.load(sys.stdin)==[]"
+            airflow dags test cloud_candidate_training 2026-01-04T02:00:00+00:00
+            airflow dags test cloud_data_drift 2026-01-04T03:00:00+00:00
+            airflow dags state cloud_candidate_training 2026-01-04T02:00:00+00:00 | grep -Fx success
+            airflow dags state cloud_data_drift 2026-01-04T03:00:00+00:00 | grep -Fx success
+          '
+      - name: Verify persisted candidate and drift provenance
+        run: |
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml exec -T backend python -c '
+          import json, hashlib
+          from pathlib import Path
+          from src.models import SERVING_PATH
+          from pipelines.airflow_tasks import verify_candidate
+          root=Path("/app/outputs/leakage_free")
+          candidates=list((root/"training_runs").glob("*/manifest.json"))
+          assert len(candidates)==1
+          verify_candidate(candidates[0].parent)
+          reports=list((root/"drift_reports").glob("*.json"))
+          assert len(reports)==1
+          report=json.loads(reports[0].read_text())
+          assert report["status"]=="insufficient_data" and report["current_rows"]==0
+          assert report["bundle_sha256"]==hashlib.sha256(SERVING_PATH.read_bytes()).hexdigest()
+          '
+      - name: Diagnostics
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml logs --no-color --tail=100
+      - name: Remove disposable CI state
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml down --volumes --remove-orphans

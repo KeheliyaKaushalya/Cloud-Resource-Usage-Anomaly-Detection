@@ -1,0 +1,31 @@
+# Compose override: use together with docker/docker-compose.yml.
+services:
+  airflow:
+    build:
+      context: ..
+      dockerfile: docker/Airflow.Dockerfile
+      args:
+        ENABLE_MLFLOW: ${AIRFLOW_ENABLE_MLFLOW:-0}
+    user: "10001:0"
+    command: standalone
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__PARALLELISM: "2"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
+      AIRFLOW__API__HOST: "0.0.0.0"
+      API_BASE_URL: http://backend:8000
+      DATABASE_URL: sqlite:////app/outputs/leakage_free/anomaly_db.sqlite3
+      MODEL_REGISTRY_PATH:
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-}
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    volumes:
+      - app_state:/app/outputs/leakage_free
+      - airflow_state:/opt/airflow/state
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  airflow_state:

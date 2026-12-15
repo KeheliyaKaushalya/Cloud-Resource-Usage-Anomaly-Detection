@@ -1,0 +1,17 @@
+# Dedicated allowlist; leave the existing application build context unchanged.
+**
+!requirements.txt
+!requirements-mlflow.txt
+!backend/
+!backend/*.py
+!src/
+!src/*.py
+!pipelines/
+!pipelines/*.py
+!data/
+!data/cloud_dataset.csv
+!outputs/
+!outputs/serving_bundle.pkl
+!docker/
+!docker/Airflow.Dockerfile
+!docker/Airflow.Dockerfile.dockerignore
