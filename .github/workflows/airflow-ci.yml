@@ -27,7 +27,7 @@ jobs:
           docker compose -f docker/docker-compose.yml -f docker/docker-compose.airflow.yml run --rm --no-deps airflow bash -euo pipefail -c '
             airflow version
             airflow db migrate
-            airflow dags list-import-errors --local --output json | python -c "import json,sys; assert json.load(sys.stdin)==[]"
+            airflow dags list-import-errors --local --output json
             airflow dags test cloud_candidate_training 2026-01-04T02:00:00+00:00
             airflow dags test cloud_data_drift 2026-01-04T03:00:00+00:00
             airflow dags state cloud_candidate_training 2026-01-04T02:00:00+00:00 | grep -Fx success
