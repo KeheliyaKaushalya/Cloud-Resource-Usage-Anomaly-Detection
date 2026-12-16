@@ -1,0 +1,247 @@
+rule_files:
+  - ../rules/cloud-alerts.yml
+evaluation_interval: 15s
+tests:
+  - name: outage and recovery
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 0+0x7 1+0x52
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CloudBackendDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: CloudBackendDown
+        exp_alerts:
+          - exp_labels: &id001
+              severity: critical
+            exp_annotations: &id002
+              summary: Backend scrape failed or target disappeared. Check the backend container and Prometheus targets.
+      - eval_time: 3m
+        alertname: CloudBackendDown
+        exp_alerts: []
+  - name: absent target
+    interval: 15s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CloudBackendDown
+        exp_alerts:
+          - exp_labels: *id001
+            exp_annotations: *id002
+      - eval_time: 11m
+        alertname: CloudDriftReportUnavailable
+        exp_alerts: []
+  - name: missing report metric
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: CloudDriftReportUnavailable
+        exp_alerts:
+          - exp_labels: &id003
+              severity: warning
+            exp_annotations: &id004
+              summary: No valid report for the serving model. Check the shared volume, report and bundle fingerprint.
+  - name: invalid report
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_drift_report_available{job="cloud-backend"}
+        values: 0+0x60
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CloudDriftReportUnavailable
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CloudDriftReportUnavailable
+        exp_alerts:
+          - exp_labels: *id003
+            exp_annotations: *id004
+      - eval_time: 10m
+        alertname: CloudHighDrift
+        exp_alerts: []
+  - name: high drift
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_drift_report_available{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_drift_status{job="cloud-backend",status="high"}
+        values: 1+0x60
+      - series: cloud_drift_report_timestamp_seconds{job="cloud-backend"}
+        values: 0+0x60
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CloudHighDrift
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: CloudHighDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Fresh report indicates high drift. Review feature shifts and recent test traffic before retraining.
+      - eval_time: 6m
+        alertname: CloudStaleDriftReport
+        exp_alerts: []
+  - name: stale high report
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x520
+      - series: cloud_drift_report_available{job="cloud-backend"}
+        values: 1+0x520
+      - series: cloud_drift_status{job="cloud-backend",status="high"}
+        values: 1+0x520
+      - series: cloud_drift_report_timestamp_seconds{job="cloud-backend"}
+        values: 0+0x520
+    alert_rule_test:
+      - eval_time: 129m
+        alertname: CloudStaleDriftReport
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Latest observation window ended over two hours ago. Check the Airflow drift schedule.
+      - eval_time: 129m
+        alertname: CloudHighDrift
+        exp_alerts: []
+  - name: insufficient data
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_drift_report_available{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_drift_status{job="cloud-backend",status="high"}
+        values: 0+0x60
+      - series: cloud_drift_report_timestamp_seconds{job="cloud-backend"}
+        values: 0+0x60
+      - series: cloud_drift_status{job="cloud-backend",status="insufficient_data"}
+        values: 1+0x60
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: CloudHighDrift
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: CloudStaleDriftReport
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: CloudDriftReportUnavailable
+        exp_alerts: []
+  - name: elevated error ratio
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="500"}
+        values: 0+1x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="200"}
+        values: 0+9x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/health",status="200"}
+        values: 0+1000x60
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CloudHighServerErrors
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CloudHighServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: More than 5% of application requests returned 5xx. Inspect API logs by route.
+  - name: low volume errors
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="500"}
+        values: 0+0.1x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="200"}
+        values: 0+0x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/health",status="200"}
+        values: 0+1000x60
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: CloudHighServerErrors
+        exp_alerts: []
+  - name: healthy traffic
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="500"}
+        values: 0+1x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/predict",status="200"}
+        values: 0+99x60
+      - series: cloud_http_requests_total{job="cloud-backend",route="/health",status="200"}
+        values: 0+1000x60
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: CloudHighServerErrors
+        exp_alerts: []
+  - name: slow inference
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_prediction_operation_duration_seconds_count{job="cloud-backend",operation="inference",outcome="success"}
+        values: 0+5x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="1"}
+        values: 0+1x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="2.5"}
+        values: 0+5x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="+Inf"}
+        values: 0+5x60
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CloudSlowInference
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CloudSlowInference
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Successful inference p95 exceeds one second. Check batch sizes and optional explanations.
+  - name: fast inference
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_prediction_operation_duration_seconds_count{job="cloud-backend",operation="inference",outcome="success"}
+        values: 0+5x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="1"}
+        values: 0+5x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="2.5"}
+        values: 0+5x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="+Inf"}
+        values: 0+5x60
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CloudSlowInference
+        exp_alerts: []
+  - name: low volume inference
+    interval: 15s
+    input_series:
+      - series: up{job="cloud-backend"}
+        values: 1+0x60
+      - series: cloud_prediction_operation_duration_seconds_count{job="cloud-backend",operation="inference",outcome="success"}
+        values: 0+0.1x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="1"}
+        values: 0+0x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="2.5"}
+        values: 0+0.1x60
+      - series: cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success",le="+Inf"}
+        values: 0+0.1x60
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CloudSlowInference
+        exp_alerts: []

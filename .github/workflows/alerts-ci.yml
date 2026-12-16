@@ -1,0 +1,45 @@
+name: Monitoring alert rules
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: alerts-ci
+      COMPOSE_FILE: docker/docker-compose.yml:docker/docker-compose.prometheus.yml
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check configuration and simulate alerts
+        run: |
+          docker compose config --quiet
+          docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+          docker compose run --rm --no-deps -v "$PWD/monitoring:/work:ro" -w /work/tests --entrypoint /bin/promtool prometheus test rules cloud-alerts.test.yml
+          python3 -m unittest discover -s tests -p test_monitoring_alerts.py
+      - name: Verify a real outage in an isolated project without a backend
+        run: |
+          docker compose up -d --no-deps prometheus
+          python3 -m scripts.alerts_smoke
+          python3 - <<'PY'
+          import json, time
+          from urllib.request import urlopen
+          for _ in range(36):
+              with urlopen("http://127.0.0.1:9090/api/v1/alerts", timeout=5) as response:
+                  alerts = json.load(response)["data"]["alerts"]
+              if any(a["labels"]["alertname"] == "CloudBackendDown" and a["state"] == "firing" for a in alerts):
+                  print("CloudBackendDown is firing")
+                  break
+              time.sleep(4)
+          else:
+              raise SystemExit("Expected the isolated backend outage alert to fire")
+          PY
+      - name: Clean up disposable project
+        if: always()
+        run: docker compose down --volumes

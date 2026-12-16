@@ -1,0 +1,61 @@
+groups:
+  - name: cloud-anomaly
+    interval: 15s
+    rules:
+      - alert: CloudBackendDown
+        expr: (min(up{job="cloud-backend"}) == 0) or absent(sum(up{job="cloud-backend"}))
+        labels:
+          severity: critical
+        annotations:
+          summary: Backend scrape failed or target disappeared. Check the backend container and Prometheus targets.
+        for: 1m
+      - alert: CloudHighServerErrors
+        expr: |-
+          (sum(increase(cloud_http_requests_total{job="cloud-backend",route!="/health",status=~"5.."}[5m])) / sum(increase(cloud_http_requests_total{job="cloud-backend",route!="/health"}[5m])) > 0.05)
+          and (sum(increase(cloud_http_requests_total{job="cloud-backend",route!="/health"}[5m])) >= 20)
+          and (min(up{job="cloud-backend"}) == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of application requests returned 5xx. Inspect API logs by route.
+        for: 2m
+      - alert: CloudSlowInference
+        expr: |-
+          (histogram_quantile(0.95, sum by (le) (rate(cloud_prediction_operation_duration_seconds_bucket{job="cloud-backend",operation="inference",outcome="success"}[5m]))) > 1)
+          and (sum(increase(cloud_prediction_operation_duration_seconds_count{job="cloud-backend",operation="inference",outcome="success"}[5m])) >= 20)
+          and (min(up{job="cloud-backend"}) == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: Successful inference p95 exceeds one second. Check batch sizes and optional explanations.
+        for: 2m
+      - alert: CloudHighDrift
+        expr: |-
+          (max(cloud_drift_status{job="cloud-backend",status="high"}) == 1)
+          and (max(cloud_drift_report_available{job="cloud-backend"}) == 1)
+          and (time() - max(cloud_drift_report_timestamp_seconds{job="cloud-backend"}) <= 7200)
+          and (min(up{job="cloud-backend"}) == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: Fresh report indicates high drift. Review feature shifts and recent test traffic before retraining.
+        for: 5m
+      - alert: CloudStaleDriftReport
+        expr: |-
+          (time() - max(cloud_drift_report_timestamp_seconds{job="cloud-backend"}) > 7200)
+          and (max(cloud_drift_report_available{job="cloud-backend"}) == 1)
+          and (min(up{job="cloud-backend"}) == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: Latest observation window ended over two hours ago. Check the Airflow drift schedule.
+        for: 5m
+      - alert: CloudDriftReportUnavailable
+        expr: |-
+          ((max(cloud_drift_report_available{job="cloud-backend"}) == 0) or absent(max(cloud_drift_report_available{job="cloud-backend"})))
+          and (min(up{job="cloud-backend"}) == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: No valid report for the serving model. Check the shared volume, report and bundle fingerprint.
+        for: 10m
