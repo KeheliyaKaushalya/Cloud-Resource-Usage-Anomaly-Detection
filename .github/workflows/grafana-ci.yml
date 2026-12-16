@@ -1,0 +1,48 @@
+name: Grafana integration
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  grafana:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: grafana-ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Generate disposable admin password
+        run: |
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          echo "GRAFANA_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Validate and start the monitoring stack
+        run: |
+          compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" up --build -d --wait --wait-timeout 240 backend prometheus grafana
+      - name: Populate known metrics in the disposable stack
+        run: |
+          compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml)
+          "${compose[@]}" exec -T -e API_BASE_URL=http://127.0.0.1:8000 backend python -m scripts.docker_smoke
+          "${compose[@]}" exec -T backend python -m pipelines.drift_monitor
+      - name: Verify provisioning and every dashboard query through Grafana
+        run: python3 -m scripts.grafana_smoke --expect-ci-seed --timeout 150
+      - name: Verify Grafana provisioning after recreation
+        run: |
+          compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml)
+          "${compose[@]}" up -d --no-deps --force-recreate grafana
+          python3 -m scripts.grafana_smoke --expect-ci-seed --timeout 150
+      - name: Diagnostics
+        if: ${{ always() }}
+        run: |
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml ps -a
+          docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml logs --no-color --tail=100
+      - name: Remove disposable CI state
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml -f docker/docker-compose.grafana.yml down --volumes --remove-orphans
