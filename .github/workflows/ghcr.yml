@@ -1,0 +1,135 @@
+name: GHCR application image
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested image from main to GHCR
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: ghcr-check
+      COMPOSE_FILE: docker/docker-compose.yml:docker/docker-compose.ghcr.yml
+      RELEASE: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && vars.GHCR_AUTO_PUBLISH == 'true')) }}
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      image: ${{ steps.plan.outputs.image }}
+      image_id: ${{ steps.check.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Choose image and publication mode
+        id: plan
+        run: |
+          image=$(python3 -m scripts.ghcr_image "$GITHUB_REPOSITORY" --revision "$GITHUB_SHA")
+          echo "CLOUD_APP_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "artifact=tested-image-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "Image: \`$image\` | Publish requested: $RELEASE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v6
+        if: env.RELEASE == 'true'
+        with:
+          python-version: '3.13'
+      - name: Run regression suite before release
+        if: env.RELEASE == 'true'
+        run: |
+          python -m pip install -r requirements-test.txt -r requirements-mlflow.txt
+          python -m pip check
+          python -m pytest tests -q -rxX
+      - name: Build once with source and revision metadata
+        run: |
+          docker compose config --quiet
+          docker build --pull --platform linux/amd64 -f docker/Dockerfile \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$CLOUD_APP_IMAGE" .
+      - name: Verify both services use the same tested image
+        id: check
+        run: |
+          docker compose up -d --no-build --pull never --wait --wait-timeout 240 backend streamlit
+          image_id=$(docker image inspect --format '{{.Id}}' "$CLOUD_APP_IMAGE")
+          for service in backend streamlit; do
+            test "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q "$service")")" = "$image_id"
+            test "$(docker compose exec -T "$service" id -u)" = 10001
+          done
+          docker compose exec -T streamlit python -m scripts.docker_smoke
+          echo "image_id=$image_id" >> "$GITHUB_OUTPUT"
+          echo "Both services passed health, image identity, user and batch checks." >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the tested build for this release only
+        if: env.RELEASE == 'true'
+        run: docker image save "$CLOUD_APP_IMAGE" | gzip -1 > "$RUNNER_TEMP/app.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: env.RELEASE == 'true'
+        with:
+          name: tested-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/app.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Diagnostics
+        if: failure() && steps.plan.outcome == 'success'
+        run: docker compose logs --no-color --tail=80
+      - name: Remove disposable test stack
+        if: always() && steps.plan.outcome == 'success'
+        run: docker compose down --volumes
+
+  publish:
+    needs: verify
+    if: >-
+      needs.verify.outputs.release == 'true' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
+       (github.event_name == 'push' && vars.GHCR_AUTO_PUBLISH == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.verify.outputs.image }}
+      EXPECTED_ID: ${{ needs.verify.outputs.image_id }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.verify.outputs.artifact }}
+          path: ${{ runner.temp }}/release
+      - name: Verify tested image identity before authentication
+        run: |
+          test "$IMAGE" = "ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
+          docker load -i "$RUNNER_TEMP/release/app.tar.gz"
+          test "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = "$EXPECTED_ID"
+      - name: Authenticate to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push and verify the registry digest
+        run: |
+          docker push "$IMAGE" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log" | tail -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          pinned="${IMAGE%:*}@$digest"
+          docker pull "$pinned"
+          test "$(docker image inspect --format '{{.Id}}' "$pinned")" = "$EXPECTED_ID"
+          echo "Verified image: \`$pinned\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pull with \`docker pull $pinned\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign out
+        if: always()
+        run: docker logout ghcr.io

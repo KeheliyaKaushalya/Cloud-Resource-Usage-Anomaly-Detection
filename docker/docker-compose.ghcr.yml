@@ -1,0 +1,6 @@
+# Use after docker-compose.yml. Start with --no-build to use the selected image.
+services:
+  backend:
+    image: "${CLOUD_APP_IMAGE:?Set CLOUD_APP_IMAGE to the tested application image}"
+  streamlit:
+    image: "${CLOUD_APP_IMAGE:?Set CLOUD_APP_IMAGE to the tested application image}"
