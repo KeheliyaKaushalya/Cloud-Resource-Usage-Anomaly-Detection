@@ -1,5 +1,12 @@
 # Cloud Resource Usage Anomaly Detection
 
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://cloud-resource-usage-anomaly-detection.streamlit.app/)
+
+**[Try the live demo](https://cloud-resource-usage-anomaly-detection.streamlit.app/)**
+Compare web traffic with a heavy compute workload, then enable TreeSHAP to see which features changed the Random Forest score. Switch to the 24-minute batch to explore a simulated spike and download the results as CSV.
+
+The hosted demo uses synthetic readings and runs inference directly in Streamlit. It saves no prediction history. The full dashboard uses FastAPI and supports persistent history.
+
 A machine learning project for identifying unusual cloud resource usage patterns from CPU utilization, memory utilization, disk I/O and network I/O. The repository combines exploratory data analysis, supervised and unsupervised anomaly detection, an interactive Streamlit dashboard and a FastAPI prediction service.
 
 The project is currently a research and application prototype. Its existing model results and inference workflows require further validation before production use.
