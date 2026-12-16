@@ -1,0 +1,36 @@
+# Local development only. Docker-internal Mailpit accepts unauthenticated SMTP.
+global:
+  smtp_smarthost: 'mailpit:1025'
+  smtp_from: 'monitoring@cloud.test'
+  smtp_require_tls: false
+
+route:
+  receiver: local-inbox
+  group_by: [alertname, severity]
+  group_wait: 15s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - receiver: local-inbox
+      matchers:
+        - 'alertname="CloudNotificationProbe"'
+      group_by: [alertname, probe_id]
+      group_wait: 2s
+      group_interval: 10s
+      repeat_interval: 1h
+
+receivers:
+  - name: local-inbox
+    email_configs:
+      - to: 'operator@cloud.test'
+        send_resolved: true
+        headers:
+          Subject: '[{{ .Status | toUpper }}] {{ .GroupLabels.alertname }}{{ with .GroupLabels.probe_id }} {{ . }}{{ end }}'
+        text: |-
+          {{ range .Alerts }}
+          {{ .Labels.alertname }} ({{ .Labels.severity }}) - {{ .Status }}
+          {{ .Annotations.summary }}
+          Started: {{ .StartsAt }}
+          {{ end }}
+          Prometheus: http://127.0.0.1:9090/alerts
+          Grafana: http://127.0.0.1:3000/d/cloud-anomaly-overview

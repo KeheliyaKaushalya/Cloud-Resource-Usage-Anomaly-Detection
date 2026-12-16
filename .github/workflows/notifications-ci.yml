@@ -1,0 +1,35 @@
+name: Local alert notifications
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  notifications:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: notifications-ci
+      COMPOSE_FILE: docker/docker-compose.yml:docker/docker-compose.prometheus.yml:docker/docker-compose.notifications.yml
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate overlay and configuration
+        run: |
+          python3 -m unittest discover -s tests -p test_notifications.py
+          docker compose config --quiet
+          docker compose run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/alertmanager/alertmanager.yml
+          docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+      - name: Verify outage delivery and probe recovery without starting a backend
+        run: |
+          docker compose up -d --no-deps mailpit alertmanager prometheus
+          python3 -m scripts.notification_smoke --ci-outage
+      - name: Diagnostics
+        if: failure()
+        run: docker compose logs --tail=100 --no-color
+      - name: Clean up isolated stack
+        if: always()
+        run: docker compose down --volumes

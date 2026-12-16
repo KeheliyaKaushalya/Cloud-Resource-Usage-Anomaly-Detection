@@ -1,0 +1,39 @@
+# Optional overlay after docker-compose.yml and docker-compose.prometheus.yml.
+services:
+  prometheus:
+    volumes:
+      - ../monitoring/notifications/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      alertmanager:
+        condition: service_started
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ../monitoring/notifications/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_state:/alertmanager
+    depends_on:
+      mailpit:
+        condition: service_started
+    security_opt: ["no-new-privileges:true"]
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_MAX_MESSAGES: "250"
+    volumes:
+      - mailpit_state:/data
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  alertmanager_state:
+  mailpit_state:
