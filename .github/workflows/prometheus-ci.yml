@@ -1,0 +1,66 @@
+name: Prometheus integration
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prometheus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: prometheus-ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate configuration and start services
+        run: |
+          compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml)
+          "${compose[@]}" config --quiet
+          "${compose[@]}" run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+          "${compose[@]}" up --build -d --wait --wait-timeout 240 backend prometheus
+      - name: Verify scraping of committed readings and report metrics
+        run: |
+          compose=(docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml)
+          "${compose[@]}" exec -T -e API_BASE_URL=http://127.0.0.1:8000 backend python -m scripts.docker_smoke
+          "${compose[@]}" exec -T backend python -m pipelines.drift_monitor
+          python - <<'PY'
+          import json, time
+          from urllib.parse import urlencode
+          from urllib.request import urlopen
+          def query(expression):
+              with urlopen('http://127.0.0.1:9090/api/v1/query?' + urlencode({'query': expression}), timeout=5) as response:
+                  body=json.load(response)
+              assert body['status']=='success', body
+              rows=body['data']['result']
+              return float(rows[0]['value'][1]) if len(rows)==1 else None
+          checks={
+              'up{job="cloud-backend"}':1,
+              'sum(cloud_predictions_total{job="cloud-backend",mode="batch"})':2,
+              'cloud_http_requests_total{job="cloud-backend",route="/predict/batch",method="POST",status="200"}':1,
+              'cloud_drift_report_available{job="cloud-backend"}':1,
+              'cloud_drift_sample_rows{job="cloud-backend"}':2,
+              'cloud_drift_status{job="cloud-backend",status="insufficient_data"}':1,
+          }
+          last={}
+          for _ in range(30):
+              try:
+                  last={expression:query(expression) for expression in checks}
+                  if last==checks:
+                      print('Prometheus scrape verified:',last)
+                      break
+              except OSError as exc:
+                  print('Prometheus not ready:',exc)
+              time.sleep(3)
+          else:
+              raise SystemExit(f'Unexpected metric values: {last!r}')
+          PY
+      - name: Diagnostics
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml logs --no-color --tail=100
+      - name: Remove disposable CI state
+        if: ${{ always() }}
+        run: docker compose -f docker/docker-compose.yml -f docker/docker-compose.prometheus.yml down --volumes --remove-orphans

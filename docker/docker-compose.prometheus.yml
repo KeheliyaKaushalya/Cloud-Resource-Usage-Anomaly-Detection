@@ -1,0 +1,20 @@
+# Optional overlay, alongside the base Compose file (and Airflow if desired).
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.5
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=512MB
+    ports:
+      - '127.0.0.1:${PROMETHEUS_PORT:-9090}:9090'
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_state:/prometheus
+    depends_on:
+      backend:
+        condition: service_healthy
+    security_opt: ['no-new-privileges:true']
+volumes:
+  prometheus_state:

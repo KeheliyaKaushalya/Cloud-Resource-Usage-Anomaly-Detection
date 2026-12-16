@@ -2,7 +2,8 @@
 from contextlib import asynccontextmanager
 from typing import Callable
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.engine import URL
 from starlette.concurrency import run_in_threadpool
@@ -13,6 +14,7 @@ from backend.prediction_repository import PredictionRepository
 from backend.errors import install_error_handlers
 from backend.prediction_service import PredictionService
 from backend.routes import router
+from backend.observability import AppMetrics, RequestMetricsMiddleware
 from src.models import load_serving_bundle
 
 
@@ -48,6 +50,15 @@ def create_app(*, service_factory: Callable[[], PredictionService] = PredictionS
         expose_headers=["X-Prediction-Request-ID"],
     )
     application.include_router(router)
+    metrics = AppMetrics(lambda: getattr(getattr(application.state, "prediction_service", None),
+                                         "bundle_sha256", None))
+    application.state.metrics = metrics
+    application.add_middleware(RequestMetricsMiddleware, metrics=metrics)
+
+    @application.get("/metrics", include_in_schema=False)
+    def prometheus_metrics():
+        return Response(generate_latest(metrics.registry), headers={"Content-Type": CONTENT_TYPE_LATEST})
+
     return application
 
 

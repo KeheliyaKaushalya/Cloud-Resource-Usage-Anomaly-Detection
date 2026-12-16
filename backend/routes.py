@@ -2,7 +2,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 
 from backend.dependencies import get_prediction_service, get_prediction_repository
@@ -56,32 +56,40 @@ async def health_check():
 # worker thread pool rather than running it directly on the async event loop.
 @router.post("/predict", response_model=PredictionResponse, response_model_exclude_unset=True,
              responses=PREDICTION_RESPONSES)
-def predict(metrics: CloudMetrics, service: Service, repository: Repository, response: Response,
+def predict(request: Request, metrics: CloudMetrics, service: Service, repository: Repository, response: Response,
             explain: Annotated[bool, Query(description="Include local TreeSHAP contributions")] = False):
     validate_readings([metrics], service)
     reading = metrics.model_dump()
-    result = PredictionResponse.model_validate(service.predict(reading, explain=True)
-                                               if explain else service.predict(reading))
-    if explain and result.explanation is None:
-        raise ValueError("Requested explanation is missing")
-    request_id = repository.save_request([reading], [result.model_dump()], model_name=MODEL_NAME,
-                                         bundle_sha256=service.bundle_sha256)
+    telemetry = request.app.state.metrics
+    with telemetry.operation("single", "inference"):
+        result = PredictionResponse.model_validate(service.predict(reading, explain=True)
+                                                   if explain else service.predict(reading))
+        if explain and result.explanation is None:
+            raise ValueError("Requested explanation is missing")
+    with telemetry.operation("single", "persistence"):
+        request_id = repository.save_request([reading], [result.model_dump()], model_name=MODEL_NAME,
+                                             bundle_sha256=service.bundle_sha256)
+    telemetry.committed("single", 1, result.prediction)
     response.headers["X-Prediction-Request-ID"] = request_id
     return result
 
 
 @router.post("/predict/batch", response_model=BatchPredictionResponse, responses=PREDICTION_RESPONSES)
-def predict_batch(batch: BatchMetrics, service: Service, repository: Repository, response: Response):
+def predict_batch(request: Request, batch: BatchMetrics, service: Service, repository: Repository, response: Response):
     validate_readings(batch.metrics, service, batch=True)
     readings = [reading.model_dump() for reading in batch.metrics]
-    result = BatchPredictionResponse.model_validate(service.predict_batch(readings))
-    # Do not persist a malformed service response or associate results to wrong inputs.
-    if (result.total != len(readings) or len(result.results) != len(readings)
-            or [row.index for row in result.results] != list(range(len(readings)))
-            or result.anomalies_detected != sum(row.prediction for row in result.results)):
-        raise ValueError("Invalid batch prediction response")
-    request_id = repository.save_request(readings, [row.model_dump() for row in result.results],
-                                         model_name=MODEL_NAME, bundle_sha256=service.bundle_sha256)
+    telemetry = request.app.state.metrics
+    with telemetry.operation("batch", "inference"):
+        result = BatchPredictionResponse.model_validate(service.predict_batch(readings))
+        # Do not persist a malformed service response or associate results to wrong inputs.
+        if (result.total != len(readings) or len(result.results) != len(readings)
+                or [row.index for row in result.results] != list(range(len(readings)))
+                or result.anomalies_detected != sum(row.prediction for row in result.results)):
+            raise ValueError("Invalid batch prediction response")
+    with telemetry.operation("batch", "persistence"):
+        request_id = repository.save_request(readings, [row.model_dump() for row in result.results],
+                                             model_name=MODEL_NAME, bundle_sha256=service.bundle_sha256)
+    telemetry.committed("batch", result.total, result.anomalies_detected)
     response.headers["X-Prediction-Request-ID"] = request_id
     return result
 
